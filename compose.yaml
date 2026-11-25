@@ -1,0 +1,62 @@
+x-app: &app
+  image: ${BALLAST_APP_IMAGE:-poolballast:local}
+  pull_policy: never
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  networks: [lab]
+  environment:
+    BALLAST_DSN: postgres://ballast:ballast-lab@db:5432/ballast?sslmode=disable
+    GOMAXPROCS: 2
+  build:
+    context: .
+    args:
+      BALLAST_GO_IMAGE: ${BALLAST_GO_IMAGE:-golang:1.24.2-bookworm}
+services:
+  db:
+    image: ${BALLAST_PG_IMAGE:-postgres:16-alpine}
+    pull_policy: never
+    environment:
+      POSTGRES_USER: ballast
+      POSTGRES_PASSWORD: ballast-lab
+      POSTGRES_DB: ballast
+    networks: [lab]
+    volumes: [database:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -h 127.0.0.1 -U ballast -d ballast']
+      interval: 1s
+      timeout: 2s
+      retries: 35
+  north:
+    <<: *app
+    command: [agent, -pool, north, -listen, '0.0.0.0:8101', -volume, /arena]
+    volumes: [north:/arena]
+  south:
+    <<: *app
+    command: [agent, -pool, south, -listen, '0.0.0.0:8102', -volume, /arena]
+    volumes: [south:/arena]
+  control:
+    <<: *app
+    command: [control, -listen, '0.0.0.0:8100']
+    depends_on:
+      db: {condition: service_healthy}
+  driver:
+    image: ${BALLAST_PY_IMAGE:-python:3.12-alpine}
+    pull_policy: never
+    profiles: [verify]
+    networks: [lab]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      BALLAST_URL: http://control:8100
+      BALLAST_NORTH_URL: http://north:8101
+      BALLAST_SOUTH_URL: http://south:8102
+    entrypoint: [python3, -B]
+    volumes:
+      - ./verify:/verify:ro
+networks:
+  lab:
+    internal: true
+volumes:
+  database: {}
+  north: {}
+  south: {}
