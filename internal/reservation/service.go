@@ -33,8 +33,9 @@ type Request struct {
 
 type View struct {
 	catalog.Reservation
-	Physical  *agent.Piece `json:"physical,omitempty"`
-	NodeError string       `json:"node_error,omitempty"`
+	Physical  *agent.Piece     `json:"physical,omitempty"`
+	Handoff   *catalog.Handoff `json:"handoff,omitempty"`
+	NodeError string           `json:"node_error,omitempty"`
 }
 
 func validate(r Request) error {
@@ -137,7 +138,18 @@ func (s *Service) Get(ctx context.Context, id string) (View, error) {
 	if err != nil {
 		return View{}, err
 	}
-	return s.inspect(ctx, r), nil
+	view := s.inspect(ctx, r)
+	if handoff, err := catalog.GetHandoff(ctx, s.Store.SQL(), id); err == nil {
+		view.Handoff = &handoff
+	} else if !wire.Is(err, "missing") {
+		return View{}, err
+	}
+	return view, nil
+}
+
+// HandoffState returns the recorded handoff plan for a reservation, if any.
+func (s *Service) HandoffState(ctx context.Context, id string) (catalog.Handoff, error) {
+	return catalog.GetHandoff(ctx, s.Store.SQL(), id)
 }
 
 func (s *Service) inspect(ctx context.Context, r catalog.Reservation) View {
@@ -170,6 +182,35 @@ func (s *Service) Writable(ctx context.Context, id string) (catalog.Reservation,
 	return current, nil
 }
 
+// WritableTarget is Writable, but it also ensures the open reservation lives on
+// the requested pool. It lets a caller confirm an upload only after a handoff
+// has actually moved the locator, without letting a half-copied handoff redirect
+// writes early.
+func (s *Service) WritableTarget(ctx context.Context, id, pool string) (catalog.Reservation, error) {
+	current, err := s.Writable(ctx, id)
+	if err != nil {
+		return current, err
+	}
+	if current.Pool != pool {
+		return current, wire.Conflict("reservation has not been handed off to that pool")
+	}
+	return current, nil
+}
+
+// DiscardHandoff releases any destination placeholder for a reservation that
+// was not committed through a handoff. It takes the reservation lock itself and
+// is a no-op once a handoff has committed or when no handoff exists.
+func (s *Service) DiscardHandoff(ctx context.Context, id string) error {
+	return s.Lock(ctx, id, func() error {
+		item, err := catalog.GetReservation(ctx, s.Store.SQL(), id)
+		if err != nil {
+			return err
+		}
+		s.AbandonHandoffLocked(ctx, item)
+		return nil
+	})
+}
+
 func (s *Service) Release(ctx context.Context, id string) (catalog.Reservation, error) {
 	var item catalog.Reservation
 	err := s.Lock(ctx, id, func() error {
@@ -198,6 +239,9 @@ func (s *Service) releaseLocked(ctx context.Context, r catalog.Reservation, reas
 			return r, err
 		}
 	}
+	// An uncommitted handoff may have reserved a placeholder on the target. It
+	// was never published, so free it while dropping the upload.
+	s.AbandonHandoffLocked(ctx, r)
 	client, err := s.Nodes.Get(ctx, r.Pool)
 	if err != nil {
 		return r, err

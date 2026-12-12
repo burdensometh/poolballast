@@ -19,6 +19,7 @@ type Evidence struct {
 	Reservation *catalog.Reservation `json:"reservation,omitempty"`
 	Retirement  *catalog.Retirement  `json:"retirement,omitempty"`
 	Transfers   []TransferTrace      `json:"transfers"`
+	Handoffs    []catalog.Handoff    `json:"handoffs"`
 	Piece       *agent.Piece         `json:"piece,omitempty"`
 	Release     *agent.Release       `json:"release,omitempty"`
 	NodeError   string               `json:"node_error,omitempty"`
@@ -37,7 +38,7 @@ func (s *Service) Evidence(ctx context.Context, pool, token string) (Evidence, e
 	if !wire.Name(pool) || !wire.Name(token) {
 		return out, wire.Bad("invalid pool or physical token")
 	}
-	out = Evidence{Pool: pool, Token: token, Transfers: []TransferTrace{}}
+	out = Evidence{Pool: pool, Token: token, Transfers: []TransferTrace{}, Handoffs: []catalog.Handoff{}}
 	if err := s.evidenceSQL(ctx, &out); err != nil {
 		return out, err
 	}
@@ -77,6 +78,11 @@ func (s *Service) evidenceSQL(ctx context.Context, out *Evidence) error {
 		for _, ref := range transfers {
 			out.Transfers = append(out.Transfers, TransferTrace{Plan: ref.Plan, Object: ref.Object, Role: ref.Role, State: ref.State})
 		}
+		handoffs, err := catalog.HandoffsByToken(ctx, tx, out.Pool, out.Token)
+		if err != nil {
+			return err
+		}
+		out.Handoffs = handoffs
 		return nil
 	})
 }
@@ -120,6 +126,8 @@ func explain(out Evidence) string {
 		return "pending_retirement"
 	case out.Piece != nil && out.Reservation != nil && out.Reservation.Status != "delivered" && out.Reservation.Status != "released":
 		return "reserved"
+	case out.Piece != nil && out.handoffTarget():
+		return "handoff_destination"
 	case out.Piece != nil:
 		for _, ref := range out.Transfers {
 			if ref.Role == "target" && (ref.State == "pending" || ref.State == "copied") {
@@ -129,9 +137,18 @@ func explain(out Evidence) string {
 		return "unclassified"
 	case out.Release != nil:
 		return "released"
-	case out.Reservation != nil || out.Retirement != nil || len(out.Transfers) > 0:
+	case out.Reservation != nil || out.Retirement != nil || len(out.Transfers) > 0 || len(out.Handoffs) > 0:
 		return "catalog_history"
 	default:
 		return "unknown_token"
 	}
+}
+
+func (e Evidence) handoffTarget() bool {
+	for _, h := range e.Handoffs {
+		if h.TargetToken == e.Token && (h.State == "copying" || h.State == "ready") {
+			return true
+		}
+	}
+	return false
 }

@@ -47,6 +47,8 @@ printf 'sample payload' > run/example.bin
 
 One advancement copies and seals one object, switches its locator, retires its old extent, or marks an exhausted plan complete. The target copy and the authoritative catalog location can be observed separately. New plans enumerate the source's currently published objects. A copy may temporarily occupy physical blocks on both sides. Source blocks become allocatable again after cleanup succeeds on the original agent.
 
+An upload still being written when a merge begins is handled by handoff rather than by the object plan. `POST /v1/merges/{id}/handoff-uploads` copies the durable prefix of each open source upload to the target and then repoints the reservation row in one transaction, keeping the original request ID. New chunks and the final publish then land on the target; the source placeholder is released. Because the locator changes only after the full prefix copies, a target with no room leaves the upload authoritative on its source and writable there. A partially copied handoff is resumable by `POST /v1/sweeps/handoffs`; it reuses the previously chosen target token and copies only the bytes the destination lacks.
+
 ## API reference
 
 All mutations use JSON or raw chunk bytes. Capacity and offsets are bytes except fields explicitly suffixed in blocks. An individual chunk is limited to 1 MiB. Synthetic files may contain any bytes.
@@ -56,7 +58,8 @@ All mutations use JSON or raw chunk bytes. Capacity and offsets are bytes except
 | `POST /v1/reservations` | `request_id`, `object`, `pool`, `size`, `ttl_seconds` and `expected_generation`. Use generation zero for create. Keep the same request ID and tuple on retry. |
 | `GET /v1/reservations/{id}` | Catalog state and the node's physical receipt, when available. |
 | `PUT /v1/reservations/{id}/chunks?offset=N` | Contiguous staging. A replay within the committed prefix must match its bytes. |
-| `POST /v1/reservations/{id}/confirm` | Seal complete data and commit an authoritative generation. |
+| `POST /v1/reservations/{id}/handoff` | `plan` and/or `target` move an in-progress upload to another pool. The confirmed prefix is copied and only then does the reservation's location change. A destination without room leaves the upload on its source unchanged. |
+| `POST /v1/reservations/{id}/confirm?pool=P` | Seal complete data and commit an authoritative generation. With `pool`, the upload must already live on that pool, so a client can require a handoff to have landed before publishing. |
 | `DELETE /v1/reservations/{id}` | Release a reservation without a published result. Release of a delivered object uses object deletion. |
 | `GET /v1/objects?pool=&after=&limit=` | Ordered directory by object name with a keyset cursor. |
 | `GET /v1/objects/{name}` | Current location, size, digest and generation. |
@@ -68,7 +71,9 @@ All mutations use JSON or raw chunk bytes. Capacity and offsets are bytes except
 | `POST /v1/merges` | `id`, `source` and `target` identify a merge. |
 | `GET /v1/merges/{id}` and `GET /v1/merges/{id}/items` | Persisted plan and item states. |
 | `POST /v1/merges/{id}/advance` | Attempt one state transition. |
+| `POST /v1/merges/{id}/handoff-uploads` | Move every open upload staged on the source to the target. Uploads that do not fit stay on the source and are reported under `deferred`. |
 | `POST /v1/sweeps/reservations` | Expire temporary reservations and retry their pending releases. |
+| `POST /v1/sweeps/handoffs` | Resume handoffs interrupted between reserving the destination and switching the locator. One whose reservation closed is abandoned and its destination placeholder freed. |
 | `POST /v1/sweeps/retirements` | Retry queued retirements. |
 | `GET /v1/events?subject=&after=&limit=` | Journal page using sequence as its cursor. |
 
@@ -80,7 +85,7 @@ Use `GET /v1/node-status` to verify each registered agent and its arena length. 
 
 `GET /v1/reservations?pool=north&status=active&before=2026-12-31T00:00:00Z` lists live claims and expiry totals. `GET /v1/merges/{id}/overview` shows durable stage counts and recent failures. `GET /v1/retirements` lists pending and completed releases. `GET /v1/pools/{pool}/evidence/{token}` combines claims, the currently observed piece, and any physical receipt for that token.
 
-Use `./ballast get -name sample -output run/copy.bin` to download in verified ranges. It checks the generation and digest before publishing the local file. `./ballast worker -once` runs a bounded maintenance pass using the same catalog and agents. Run `./ballast worker` for periodic advancement and sweeps. For a stopped agent, `./ballast disk-check -volume run/north -digests` reads the persisted allocation map and verifies sealed bytes against their digests.
+Use `./ballast get -name sample -output run/copy.bin` to download in verified ranges. It checks the generation and digest before publishing the local file. `./ballast worker -once` runs a bounded maintenance pass using the same catalog and agents. Run `./ballast worker` for periodic advancement and sweeps, including resuming interrupted upload handoffs. For a stopped agent, `./ballast disk-check -volume run/north -digests` reads the persisted allocation map and verifies sealed bytes against their digests.
 
 ## Run the native checks
 

@@ -57,6 +57,24 @@ CREATE TABLE IF NOT EXISTS merge_items (
     PRIMARY KEY (plan_id, object_name)
 );
 CREATE INDEX IF NOT EXISTS merge_items_state ON merge_items(plan_id,state,object_name);
+-- A handoff moves an in-progress staged upload to the merge target. The row is
+-- written before any bytes are copied so a retry reuses the same target token
+-- instead of allocating a second placeholder.
+CREATE TABLE IF NOT EXISTS reservation_handoffs (
+    request_id TEXT PRIMARY KEY REFERENCES reservations(request_id),
+    plan_id TEXT REFERENCES merge_plans(id),
+    source_pool TEXT NOT NULL REFERENCES pools(name),
+    source_token TEXT NOT NULL,
+    target_pool TEXT NOT NULL REFERENCES pools(name),
+    target_token TEXT NOT NULL UNIQUE,
+    copied_bytes BIGINT NOT NULL DEFAULT 0 CHECK (copied_bytes >= 0),
+    state TEXT NOT NULL CHECK (state IN ('copying','ready','committed','abandoned')),
+    last_error TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS reservation_handoffs_plan ON reservation_handoffs(plan_id, request_id);
+CREATE INDEX IF NOT EXISTS reservation_handoffs_state ON reservation_handoffs(state, updated_at);
 CREATE TABLE IF NOT EXISTS retirements (
     token TEXT PRIMARY KEY,
     pool TEXT NOT NULL REFERENCES pools(name),

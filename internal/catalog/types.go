@@ -58,6 +58,20 @@ type MergeItem struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
+type Handoff struct {
+	RequestID   string    `json:"request_id"`
+	PlanID      string    `json:"plan_id"`
+	SourcePool  string    `json:"source_pool"`
+	SourceToken string    `json:"source_token"`
+	TargetPool  string    `json:"target_pool"`
+	TargetToken string    `json:"target_token"`
+	CopiedBytes int64     `json:"copied_bytes"`
+	State       string    `json:"state"`
+	LastError   string    `json:"last_error,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
 type Retirement struct {
 	Token     string     `json:"token"`
 	Pool      string     `json:"pool"`
@@ -84,6 +98,7 @@ type PoolSnapshot struct {
 	Reservations []Reservation
 	Transfers    []TransferReference
 	Retirements  []Retirement
+	Handoffs     []Handoff
 }
 
 type TransferReference struct {

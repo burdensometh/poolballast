@@ -71,12 +71,13 @@ type StepResult struct {
 }
 
 type TickResult struct {
-	Started          time.Time               `json:"started"`
-	DurationMS       int64                   `json:"duration_ms"`
-	ReservationSweep reservation.SweepResult `json:"reservations"`
-	RetirementSweep  mover.Reclaimed         `json:"retirements"`
-	Merges           []StepResult            `json:"merges"`
-	Deferred         []string                `json:"deferred"`
+	Started          time.Time                `json:"started"`
+	DurationMS       int64                    `json:"duration_ms"`
+	ReservationSweep reservation.SweepResult  `json:"reservations"`
+	HandoffSweep     reservation.HandoffSweep `json:"handoffs"`
+	RetirementSweep  mover.Reclaimed          `json:"retirements"`
+	Merges           []StepResult             `json:"merges"`
+	Deferred         []string                 `json:"deferred"`
 }
 
 func New(store *catalog.Store, c Config, logger *slog.Logger) (*Runner, error) {
@@ -87,8 +88,9 @@ func New(store *catalog.Store, c Config, logger *slog.Logger) (*Runner, error) {
 		logger = slog.Default()
 	}
 	nodes := catalog.NewNodes(store)
+	reserve := reservation.New(store, nodes)
 	return &Runner{
-		store: store, merge: mover.New(store, nodes), reserve: reservation.New(store, nodes),
+		store: store, merge: mover.New(store, nodes).WithReservations(reserve), reserve: reserve,
 		config: c, log: logger, now: time.Now, backoff: make(map[string]throttle),
 	}, nil
 }
@@ -99,13 +101,19 @@ func (r *Runner) Tick(ctx context.Context) (TickResult, error) {
 	started := r.now()
 	out := TickResult{Started: started.UTC(), Merges: []StepResult{}, Deferred: []string{}}
 	var jobs sync.WaitGroup
-	var reservationErr, retirementErr error
-	jobs.Add(2)
+	var reservationErr, handoffErr, retirementErr error
+	jobs.Add(3)
 	go func() {
 		defer jobs.Done()
 		action, cancel := context.WithTimeout(ctx, r.config.ActionTimeout)
 		defer cancel()
 		out.ReservationSweep, reservationErr = r.reserve.Sweep(action, r.config.SweepLimit)
+	}()
+	go func() {
+		defer jobs.Done()
+		action, cancel := context.WithTimeout(ctx, r.config.ActionTimeout)
+		defer cancel()
+		out.HandoffSweep, handoffErr = r.reserve.ResumeHandoffs(action, r.config.SweepLimit)
 	}()
 	go func() {
 		defer jobs.Done()
@@ -120,6 +128,7 @@ func (r *Runner) Tick(ctx context.Context) (TickResult, error) {
 	out.DurationMS = r.now().Sub(started).Milliseconds()
 	return out, errors.Join(
 		labelError("expire reservations", reservationErr),
+		labelError("resume handoffs", handoffErr),
 		labelError("retry retirements", retirementErr),
 		labelError("advance merges", mergeErr),
 	)

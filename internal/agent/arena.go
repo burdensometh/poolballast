@@ -365,6 +365,31 @@ func (a *Arena) Read(token string, offset, limit int64) ([]byte, error) {
 	return data, nil
 }
 
+// ReadPrefix returns staged bytes at or below the durable write cursor. It is
+// used to copy an upload that is still in progress, so unlike Read it does not
+// require a sealed piece.
+func (a *Arena) ReadPrefix(token string, offset, limit int64) ([]byte, error) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if err := a.status(); err != nil {
+		return nil, err
+	}
+	p, err := a.inspect(token)
+	if err != nil {
+		return nil, err
+	}
+	if offset < 0 || offset > p.Written || limit < 0 || limit > wire.MaxChunk {
+		return nil, wire.Bad("invalid prefix range")
+	}
+	data := make([]byte, min(limit, p.Written-offset))
+	if len(data) > 0 {
+		if _, err = a.file.ReadAt(data, p.Start*a.state.BlockSize+offset); err != nil {
+			return nil, err
+		}
+	}
+	return data, nil
+}
+
 func (a *Arena) Verify(token string) (string, error) {
 	a.mu.RLock()
 	defer a.mu.RUnlock()

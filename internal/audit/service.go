@@ -75,6 +75,12 @@ func (s *Service) snapshot(ctx context.Context, pool string) (Snapshot, error) {
 			return err
 		}
 		data.Pool.Retirements, err = catalog.PoolRetirements(ctx, tx, pool)
+		if err != nil {
+			return err
+		}
+		// Ledger handoffs whose destination placeholder is on this pool, and
+		// whose source or destination is recorded here.
+		data.Pool.Handoffs, err = catalog.PoolHandoffs(ctx, tx, pool)
 		return err
 	})
 	return data, err
@@ -112,6 +118,7 @@ type claims struct {
 	reservation *catalog.Reservation
 	retirement  *catalog.Retirement
 	transfer    *catalog.TransferReference
+	handoff     *catalog.Handoff
 }
 
 func Compare(state catalog.PoolSnapshot, view agent.Inventory) Report {
@@ -141,6 +148,14 @@ func Compare(state catalog.PoolSnapshot, view agent.Inventory) Report {
 		line := byToken[transfer.Token]
 		line.transfer = &transfer
 		byToken[transfer.Token] = line
+	}
+	// A handoff destination placeholder is a temporary copy, not a second
+	// promise: the source reservation already counts its bytes. Classify it
+	// without adding to the totals.
+	for _, handoff := range state.Handoffs {
+		line := byToken[handoff.TargetToken]
+		line.handoff = &handoff
+		byToken[handoff.TargetToken] = line
 	}
 	for _, piece := range view.Pieces {
 		line := byToken[piece.Token]
@@ -184,6 +199,13 @@ func (r *Report) classify(p agent.Piece, line claims) {
 		if line.transfer.State == "copied" && !p.Sealed() {
 			r.Issues = append(r.Issues, Issue{Code: "copy_receipt_missing", Token: p.Token, Owner: line.transfer.Plan})
 		}
+	case line.handoff != nil:
+		// A handoff destination is a temporary second copy, like a merge
+		// destination. It occupies real target blocks but the source
+		// reservation already counts the logical bytes, so only physical
+		// occupancy is tallied here. The copy never exceeds the reservation
+		// size, so a larger piece is the only structural anomaly.
+		r.Totals.BlocksInTransit += p.Blocks
 	default:
 		r.Totals.BlocksUnclassified += p.Blocks
 		r.Issues = append(r.Issues, Issue{Code: "unreferenced_piece", Token: p.Token})

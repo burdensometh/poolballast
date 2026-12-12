@@ -40,17 +40,30 @@ func (s *Service) Append(ctx context.Context, id string, offset int64, data []by
 }
 
 func (s *Service) Confirm(ctx context.Context, id string) (catalog.Reservation, error) {
+	return s.ConfirmOn(ctx, id, "")
+}
+
+// ConfirmOn seals an open upload and publishes it. When pool is non-empty the
+// reservation must already live there, which lets a client require that a merge
+// handoff moved the upload before it publishes. An uncommitted handoff
+// placeholder on another pool is discarded first so a confirm on the source
+// does not leave orphaned blocks.
+func (s *Service) ConfirmOn(ctx context.Context, id, pool string) (catalog.Reservation, error) {
 	var result catalog.Reservation
 	err := s.Reservations.Lock(ctx, id, func() error {
 		row, err := catalog.GetReservation(ctx, s.Store.SQL(), id)
 		if err != nil {
 			return err
 		}
-		if row.Status == "delivered" {
+		if row.Status == "delivered" && (pool == "" || row.Pool == pool) {
 			result = row
 			return nil
 		}
-		row, err = s.Reservations.Writable(ctx, id)
+		if pool != "" {
+			row, err = s.Reservations.WritableTarget(ctx, id, pool)
+		} else {
+			row, err = s.Reservations.Writable(ctx, id)
+		}
 		if err != nil {
 			return err
 		}
@@ -79,6 +92,11 @@ func (s *Service) Confirm(ctx context.Context, id string) (catalog.Reservation, 
 			})
 		})
 	})
+	if err == nil {
+		// The upload is published on its sealed pool; any uncommitted handoff
+		// placeholder is now dead weight.
+		_ = s.Reservations.DiscardHandoff(ctx, id)
+	}
 	return result, err
 }
 

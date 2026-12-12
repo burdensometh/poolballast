@@ -54,3 +54,10 @@ func PoolReservations(ctx context.Context, q Queryer, pool string) ([]Reservatio
 	query := "SELECT " + reservationFields + " FROM reservations WHERE pool=$1 AND status IN ('allocating','open','expiring') ORDER BY request_id"
 	return collect(ctx, q, scanReservation, query, pool)
 }
+
+// SourceOpenReservations lists uploads still being written on a pool. A merge
+// uses it to find in-progress uploads that should follow the move.
+func SourceOpenReservations(ctx context.Context, q Queryer, pool string) ([]Reservation, error) {
+	query := "SELECT " + reservationFields + " FROM reservations WHERE pool=$1 AND status='open' ORDER BY request_id"
+	return collect(ctx, q, scanReservation, query, pool)
+}

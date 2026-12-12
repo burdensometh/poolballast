@@ -39,6 +39,7 @@ type MergeSummary struct {
 	RecentFailures         []MergeItem `json:"recent_failures"`
 	OldestPending          *time.Time  `json:"oldest_pending,omitempty"`
 	LiveSourceReservations int64       `json:"live_source_reservations"`
+	Handoffs               []Handoff   `json:"handoffs"`
 }
 
 func (s *Store) PlanOverview(ctx context.Context, id string, limit int64) (MergeSummary, error) {
@@ -62,7 +63,11 @@ func (s *Store) PlanOverview(ctx context.Context, id string, limit int64) (Merge
 			return err
 		}
 		query = "SELECT count(*) FROM reservations WHERE pool=$1 AND status IN('open','allocating','expiring')"
-		return tx.QueryRowContext(ctx, query, plan.Source).Scan(&summary.LiveSourceReservations)
+		if err = tx.QueryRowContext(ctx, query, plan.Source).Scan(&summary.LiveSourceReservations); err != nil {
+			return err
+		}
+		summary.Handoffs, err = PlanHandoffs(ctx, tx, id)
+		return err
 	})
 	return summary, err
 }

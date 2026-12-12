@@ -56,8 +56,26 @@ def append(rid, offset, block, expected=200):
     return call(f"/v1/reservations/{rid}/chunks?offset={offset}", "PUT", block, expected)
 
 
-def confirm(rid, expected=200):
-    return call(f"/v1/reservations/{rid}/confirm", "POST", expected=expected)
+def confirm(rid, expected=200, pool=None):
+    suffix = "" if pool is None else f"?pool={pool}"
+    return call(f"/v1/reservations/{rid}/confirm{suffix}", "POST", expected=expected)
+
+
+def handoff(rid, plan=None, target=None, expected=200):
+    body = {}
+    if plan is not None:
+        body["plan"] = plan
+    if target is not None:
+        body["target"] = target
+    return call(f"/v1/reservations/{rid}/handoff", "POST", body, expected)
+
+
+def handoff_uploads(plan_id, expected=200):
+    return call(f"/v1/merges/{plan_id}/handoff-uploads", "POST", expected=expected)
+
+
+def handoff_sweep(expected=200):
+    return call("/v1/sweeps/handoffs", "POST", expected=expected)
 
 
 def get_obj(name, expected=200):

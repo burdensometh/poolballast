@@ -115,6 +115,25 @@ func (a *Arena) Handler() http.Handler {
 		_, _ = w.Write(data)
 		return nil
 	})
+	wire.Handle(mux, "GET /v1/pieces/{token}/prefix", func(w http.ResponseWriter, r *http.Request) error {
+		offset, err := wire.Integer(r, "offset", 0, 0, wire.MaxObject)
+		if err != nil {
+			return err
+		}
+		limit, err := wire.Integer(r, "limit", wire.MaxChunk, 0, wire.MaxChunk)
+		if err != nil {
+			return err
+		}
+		data, err := a.ReadPrefix(r.PathValue("token"), offset, limit)
+		if err != nil {
+			return err
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		w.WriteHeader(200)
+		_, _ = w.Write(data)
+		return nil
+	})
 	wire.Handle(mux, "DELETE /v1/pieces/{token}", func(w http.ResponseWriter, r *http.Request) error {
 		result, err := a.Release(r.PathValue("token"))
 		if err == nil {
@@ -222,6 +241,20 @@ func (c *Client) Read(ctx context.Context, token string, offset, limit int64) ([
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil || int64(len(data)) > limit {
 		return nil, wire.Unavailable("storage node returned an invalid range")
+	}
+	return data, nil
+}
+
+func (c *Client) ReadPrefix(ctx context.Context, token string, offset, limit int64) ([]byte, error) {
+	path := fmt.Sprintf("%s/prefix?offset=%d&limit=%d", piecePath(token), offset, limit)
+	resp, err := c.send(ctx, "GET", path, "", nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil || int64(len(data)) > limit {
+		return nil, wire.Unavailable("storage node returned an invalid prefix range")
 	}
 	return data, nil
 }

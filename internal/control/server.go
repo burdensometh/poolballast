@@ -29,7 +29,7 @@ func New(store *catalog.Store) *Server {
 	nodes := catalog.NewNodes(store)
 	r := reservation.New(store, nodes)
 	return &Server{store: store, nodes: nodes, reservation: r, upload: deposit.New(store, nodes, r),
-		move: mover.New(store, nodes), audit: audit.New(store, nodes)}
+		move: mover.New(store, nodes).WithReservations(r), audit: audit.New(store, nodes)}
 }
 
 func (s *Server) Handler() http.Handler {
@@ -51,6 +51,7 @@ func (s *Server) Handler() http.Handler {
 	wire.Handle(m, "GET /v1/reservations/{id}", s.reservationGet)
 	wire.Handle(m, "DELETE /v1/reservations/{id}", s.release)
 	wire.Handle(m, "PUT /v1/reservations/{id}/chunks", s.append)
+	wire.Handle(m, "POST /v1/reservations/{id}/handoff", s.handoff)
 	wire.Handle(m, "POST /v1/reservations/{id}/confirm", s.confirm)
 	wire.Handle(m, "GET /v1/objects", s.objects)
 	wire.Handle(m, "GET /v1/objects/{name}", s.object)
@@ -62,7 +63,9 @@ func (s *Server) Handler() http.Handler {
 	wire.Handle(m, "GET /v1/merges/{id}/overview", s.mergeOverview)
 	wire.Handle(m, "GET /v1/merges/{id}/items", s.items)
 	wire.Handle(m, "POST /v1/merges/{id}/advance", s.advance)
+	wire.Handle(m, "POST /v1/merges/{id}/handoff-uploads", s.handoffUploads)
 	wire.Handle(m, "POST /v1/sweeps/reservations", s.reservationSweep)
+	wire.Handle(m, "POST /v1/sweeps/handoffs", s.handoffSweep)
 	wire.Handle(m, "POST /v1/sweeps/retirements", s.retirementSweep)
 	wire.Handle(m, "GET /v1/retirements", s.retirementPage)
 	wire.Handle(m, "GET /v1/retirements/{token}", s.retirement)
@@ -173,7 +176,28 @@ func (s *Server) append(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (s *Server) confirm(w http.ResponseWriter, r *http.Request) error {
-	value, err := s.upload.Confirm(r.Context(), r.PathValue("id"))
+	pool := r.URL.Query().Get("pool")
+	if pool != "" && !wire.Name(pool) {
+		return wire.Bad("invalid pool")
+	}
+	value, err := s.upload.ConfirmOn(r.Context(), r.PathValue("id"), pool)
+	return result(w, 200, value, err)
+}
+
+// handoff moves an in-progress upload to the merge target. The body may name
+// the merge plan, the destination pool, or both.
+func (s *Server) handoff(w http.ResponseWriter, r *http.Request) error {
+	var req reservation.HandoffRequest
+	if err := wire.Decode(w, r, &req); err != nil {
+		return err
+	}
+	if req.Plan != "" && !wire.Name(req.Plan) {
+		return wire.Bad("invalid merge plan")
+	}
+	if req.Target != "" && !wire.Name(req.Target) {
+		return wire.Bad("invalid target pool")
+	}
+	value, err := s.reservation.Handoff(r.Context(), r.PathValue("id"), req)
 	return result(w, 200, value, err)
 }
 
@@ -275,12 +299,29 @@ func (s *Server) advance(w http.ResponseWriter, r *http.Request) error {
 	return result(w, 200, value, err)
 }
 
+// handoffUploads moves every open upload staged on a merge's source pool to its
+// target. A destination that cannot fit an upload leaves that upload on the
+// source, so the original client can keep writing; nothing is released early.
+func (s *Server) handoffUploads(w http.ResponseWriter, r *http.Request) error {
+	value, err := s.move.HandoffSourceUploads(r.Context(), r.PathValue("id"))
+	return result(w, 200, value, err)
+}
+
 func (s *Server) reservationSweep(w http.ResponseWriter, r *http.Request) error {
 	limit, err := wire.Integer(r, "limit", 25, 1, 250)
 	if err != nil {
 		return err
 	}
 	value, err := s.reservation.Sweep(r.Context(), limit)
+	return result(w, 200, value, err)
+}
+
+func (s *Server) handoffSweep(w http.ResponseWriter, r *http.Request) error {
+	limit, err := wire.Integer(r, "limit", 25, 1, 250)
+	if err != nil {
+		return err
+	}
+	value, err := s.reservation.ResumeHandoffs(r.Context(), limit)
 	return result(w, 200, value, err)
 }
 

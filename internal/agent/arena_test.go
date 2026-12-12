@@ -71,6 +71,41 @@ func TestArenaRestoresBytesAllocationAndRelease(t *testing.T) {
 	}
 }
 
+func TestReadPrefixTracksStagedCursor(t *testing.T) {
+	a, err := Open(t.TempDir(), "north", 8*4096, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	body := bytes.Repeat([]byte("h"), 6000)
+	p, err := a.Reserve("upload", int64(len(body)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A normal read of an unsealed piece is rejected: staged data is private.
+	if _, err = a.Read("upload", 0, 10); !wire.Is(err, "conflict") {
+		t.Fatalf("expected staged read rejection: %v", err)
+	}
+	if _, err = a.Write(p.Token, 0, body[:3000]); err != nil {
+		t.Fatal(err)
+	}
+	prefix, err := a.ReadPrefix(p.Token, 1000, 1500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(prefix, body[1000:2500]) {
+		t.Fatalf("prefix bytes differ")
+	}
+	// Reading past the durable cursor is refused; a short tail is clamped.
+	if _, err = a.ReadPrefix(p.Token, 3001, 10); !wire.Is(err, "invalid") {
+		t.Fatalf("expected cursor guard: %v", err)
+	}
+	tail, err := a.ReadPrefix(p.Token, 2500, 4096)
+	if err != nil || !bytes.Equal(tail, body[2500:3000]) {
+		t.Fatalf("tail: %d %v", len(tail), err)
+	}
+}
+
 func TestNoContiguousRoomDespiteFreeBlocks(t *testing.T) {
 	a, err := Open(t.TempDir(), "south", 4*4096, 4096)
 	if err != nil {

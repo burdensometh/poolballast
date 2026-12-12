@@ -23,3 +23,18 @@ ORDER BY 1,2,4`
 		return r, err
 	}, query, pool, token)
 }
+
+// HandoffsByToken finds handoff rows that reference a physical token on either
+// side of the move.
+func HandoffsByToken(ctx context.Context, q Queryer, pool, token string) ([]Handoff, error) {
+	result := []Handoff{}
+	rows, err := collect(ctx, q, scanHandoff, "SELECT "+handoffFields+" FROM reservation_handoffs "+
+		"WHERE (source_pool=$1 AND source_token=$2) OR (target_pool=$1 AND target_token=$2) ORDER BY request_id", pool, token)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		result = append(result, row)
+	}
+	return result, nil
+}

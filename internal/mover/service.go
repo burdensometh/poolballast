@@ -9,16 +9,65 @@ import (
 
 	"poolballast/internal/agent"
 	"poolballast/internal/catalog"
+	"poolballast/internal/reservation"
 	"poolballast/internal/wire"
 )
 
 type Service struct {
-	Store *catalog.Store
-	Nodes *catalog.Nodes
+	Store        *catalog.Store
+	Nodes        *catalog.Nodes
+	Reservations *reservation.Service
 }
 
 func New(store *catalog.Store, nodes *catalog.Nodes) *Service {
 	return &Service{Store: store, Nodes: nodes}
+}
+
+// WithReservations attaches a reservation service so a merge can carry a live
+// upload from the source pool to the target instead of leaving it behind.
+func (s *Service) WithReservations(r *reservation.Service) *Service {
+	s.Reservations = r
+	return s
+}
+
+// HandoffSourceUploads moves every open upload staged on the plan's source pool
+// to its target. It is safe to call before or between item advances: a failed
+// handoff (for example a full destination) leaves that upload on the source and
+// is reported, not raised, so the rest of the merge keeps progressing.
+func (s *Service) HandoffSourceUploads(ctx context.Context, id string) (ReservationHandoffs, error) {
+	out := ReservationHandoffs{Moved: []string{}, Deferred: map[string]string{}}
+	if s.Reservations == nil {
+		return out, nil
+	}
+	plan, err := catalog.GetPlan(ctx, s.Store.SQL(), id)
+	if err != nil {
+		return out, err
+	}
+	uploads, err := catalog.SourceOpenReservations(ctx, s.Store.SQL(), plan.Source)
+	if err != nil {
+		return out, err
+	}
+	for _, upload := range uploads {
+		if ctx.Err() != nil {
+			return out, ctx.Err()
+		}
+		view, err := s.Reservations.Handoff(ctx, upload.ID, reservation.HandoffRequest{Plan: plan.ID})
+		if err != nil {
+			out.Deferred[upload.ID] = err.Error()
+			continue
+		}
+		if view.Pool == plan.Target {
+			out.Moved = append(out.Moved, upload.ID)
+		} else {
+			out.Deferred[upload.ID] = "upload remains on the source pool"
+		}
+	}
+	return out, nil
+}
+
+type ReservationHandoffs struct {
+	Moved    []string          `json:"moved"`
+	Deferred map[string]string `json:"deferred"`
 }
 
 type StartRequest struct {
