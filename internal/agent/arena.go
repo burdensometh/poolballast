@@ -187,23 +187,23 @@ func (a *Arena) Close() error {
 	return err
 }
 
-func (a *Arena) Reserve(token string, size int64) (Piece, error) {
-	if !wire.Name(token) || size <= 0 || size > wire.MaxObject {
-		return Piece{}, wire.Bad("invalid token or size")
+func (a *Arena) Reserve(token string, size, moveBudget int64) (ReserveReceipt, error) {
+	if !wire.Name(token) || size <= 0 || size > wire.MaxObject || moveBudget < 0 {
+		return ReserveReceipt{}, wire.Bad("invalid token, size or move budget")
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if err := a.status(); err != nil {
-		return Piece{}, err
+		return ReserveReceipt{}, err
 	}
 	if _, ok := a.state.Released[token]; ok {
-		return Piece{}, wire.Conflict("token already released")
+		return ReserveReceipt{}, wire.Conflict("token already released")
 	}
 	if p, ok := a.state.Pieces[token]; ok {
 		if p.Size != size {
-			return Piece{}, wire.Conflict("token has a different size")
+			return ReserveReceipt{}, wire.Conflict("token has a different size")
 		}
-		return p, nil
+		return ReserveReceipt{Piece: p}, nil
 	}
 	blocks := (size-1)/a.state.BlockSize + 1
 	for _, hole := range a.state.inventory().Holes {
@@ -215,11 +215,20 @@ func (a *Arena) Reserve(token string, size int64) (Piece, error) {
 		next := a.next()
 		next.Pieces[token] = p
 		if err := a.store(next); err != nil {
-			return Piece{}, err
+			return ReserveReceipt{}, err
 		}
-		return p, nil
+		return ReserveReceipt{Piece: p}, nil
 	}
-	return Piece{}, wire.Full("no contiguous extent large enough")
+	if moveBudget == 0 {
+		return ReserveReceipt{}, wire.Full("no contiguous extent large enough")
+	}
+	// Total free space must cover the request; otherwise compaction cannot help
+	// and the planner would only burn budget before rejecting it.
+	view := a.state.inventory()
+	if view.FreeBlocks < blocks {
+		return ReserveReceipt{}, wire.Full("arena capacity exhausted")
+	}
+	return a.compactAndReserve(token, size, blocks, moveBudget)
 }
 
 func (a *Arena) inspect(token string) (Piece, error) {

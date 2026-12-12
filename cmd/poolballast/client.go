@@ -99,6 +99,7 @@ func uploadFile(ctx context.Context, args []string) error {
 	id := cfg.String("id", "", "stable reservation request ID")
 	ttl := cfg.Int64("ttl", 300, "reservation length in seconds")
 	generation := cfg.Int64("generation", 0, "expected object generation, or zero for create")
+	moveBudget := cfg.Int64("move-budget", 0, "max logical bytes the node may relocate to make room")
 	if err := cfg.Parse(args); err != nil {
 		return err
 	}
@@ -122,7 +123,8 @@ func uploadFile(ctx context.Context, args []string) error {
 		return err
 	}
 	return client.upload(ctx, f, reservation.Request{
-		ID: *id, Object: *name, Pool: *pool, Size: stat.Size(), TTLSeconds: *ttl, ExpectedGeneration: *generation,
+		ID: *id, Object: *name, Pool: *pool, Size: stat.Size(), TTLSeconds: *ttl,
+		ExpectedGeneration: *generation, MoveBudgetBytes: *moveBudget,
 	})
 }
 

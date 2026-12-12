@@ -29,12 +29,19 @@ type Request struct {
 	Size               int64  `json:"size"`
 	TTLSeconds         int64  `json:"ttl_seconds"`
 	ExpectedGeneration int64  `json:"expected_generation"`
+	// MoveBudgetBytes bounds the logical bytes the node may relocate to make a
+	// contiguous extent. Zero keeps the historical first-fit-only behavior.
+	MoveBudgetBytes int64 `json:"move_budget_bytes"`
 }
 
 type View struct {
 	catalog.Reservation
-	Physical  *agent.Piece `json:"physical,omitempty"`
-	NodeError string       `json:"node_error,omitempty"`
+	Physical *agent.Piece `json:"physical,omitempty"`
+	// MovedBytes and MovedTokens describe compaction performed when the node
+	// granted the physical extent. They are empty on retries and reopens.
+	MovedBytes  int64    `json:"moved_bytes,omitempty"`
+	MovedTokens []string `json:"moved_tokens,omitempty"`
+	NodeError   string   `json:"node_error,omitempty"`
 }
 
 func validate(r Request) error {
@@ -46,6 +53,9 @@ func validate(r Request) error {
 	}
 	if r.TTLSeconds < 1 || r.TTLSeconds > 86400 {
 		return wire.Bad("ttl_seconds must be between 1 and 86400")
+	}
+	if r.MoveBudgetBytes < 0 || r.MoveBudgetBytes > agent.MaxArenaBytes {
+		return wire.Bad("move_budget_bytes must be between 0 and the arena capacity")
 	}
 	return nil
 }
@@ -78,19 +88,26 @@ func (s *Service) Create(ctx context.Context, input Request) (View, error) {
 		if err != nil {
 			return err
 		}
-		p, err := client.Reserve(ctx, current.Token, current.Size)
+		receipt, err := client.Reserve(ctx, current.Token, current.Size, input.MoveBudgetBytes)
 		if err != nil {
 			return err
 		}
+		p := receipt.Piece
 		err = s.Store.Tx(ctx, func(tx *sql.Tx) error {
 			current, err = catalog.OpenReservation(ctx, tx, current.ID, p.Blocks)
 			if err != nil {
 				return err
 			}
-			return catalog.EventAt(ctx, tx, "reservation_open", current.ID, map[string]any{"token": p.Token, "blocks": p.Blocks, "start": p.Start})
+			return catalog.EventAt(ctx, tx, "reservation_open", current.ID, map[string]any{
+				"token": p.Token, "blocks": p.Blocks, "start": p.Start,
+				"moved_bytes": receipt.MovedBytes, "moved_tokens": receipt.MovedTokens,
+			})
 		})
 		if err == nil {
-			view = View{Reservation: current, Physical: &p}
+			view = View{
+				Reservation: current, Physical: &p,
+				MovedBytes: receipt.MovedBytes, MovedTokens: receipt.MovedTokens,
+			}
 		}
 		return err
 	})

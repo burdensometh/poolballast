@@ -140,7 +140,7 @@ func (s *Service) copy(ctx context.Context, p catalog.MergePlan, item *catalog.M
 	if err != nil {
 		return err
 	}
-	result, err := dst.Reserve(ctx, item.TargetToken, item.Size)
+	result, err := dst.Reserve(ctx, item.TargetToken, item.Size, 0)
 	if err != nil {
 		return err
 	}
@@ -148,10 +148,11 @@ func (s *Service) copy(ctx context.Context, p catalog.MergePlan, item *catalog.M
 		if err = s.transfer(ctx, src, dst, *item); err != nil {
 			return err
 		}
-		result, err = dst.Seal(ctx, item.TargetToken)
+		sealed, err := dst.Seal(ctx, item.TargetToken)
 		if err != nil {
 			return err
 		}
+		result.Piece = sealed
 	}
 	if result.Digest != item.Digest || result.Size != item.Size {
 		return wire.Conflict("copied object digest differs from the source directory")

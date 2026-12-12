@@ -53,7 +53,7 @@ All mutations use JSON or raw chunk bytes. Capacity and offsets are bytes except
 
 | Endpoint | Contract |
 | --- | --- |
-| `POST /v1/reservations` | `request_id`, `object`, `pool`, `size`, `ttl_seconds` and `expected_generation`. Use generation zero for create. Keep the same request ID and tuple on retry. |
+| `POST /v1/reservations` | `request_id`, `object`, `pool`, `size`, `ttl_seconds` and `expected_generation`. Use generation zero for create. Keep the same request ID and tuple on retry. Optional `move_budget_bytes` lets the node relocate sealed pieces to assemble a contiguous extent. |
 | `GET /v1/reservations/{id}` | Catalog state and the node's physical receipt, when available. |
 | `PUT /v1/reservations/{id}/chunks?offset=N` | Contiguous staging. A replay within the committed prefix must match its bytes. |
 | `POST /v1/reservations/{id}/confirm` | Seal complete data and commit an authoritative generation. |
@@ -73,6 +73,12 @@ All mutations use JSON or raw chunk bytes. Capacity and offsets are bytes except
 | `GET /v1/events?subject=&after=&limit=` | Journal page using sequence as its cursor. |
 
 A node also serves `/v1/inventory`, `/v1/pieces/{token}` and `/v1/pieces/{token}/verify`. The node filesystem supplies the bytes used for verification. Query the provisioned PostgreSQL database using `psql "$BALLAST_DSN"` when direct evidence is helpful. Tables include `reservations`, `objects`, `merge_items` and `retirements`.
+
+### Compaction for fragmented free space
+
+A reservation fails with `no_space` when no single free extent is large enough, even if the pool's total free blocks would cover the request. Passing `move_budget_bytes` on `POST /v1/reservations` authorizes the target node to relocate already sealed pieces to merge scattered holes into one contiguous, writable extent before granting the reservation.
+
+The budget bounds the total logical bytes copied (each relocated object counts once per move at its logical size). Planning is purely in-memory, so a request that cannot be satisfied within the budget is rejected without touching any byte and the prior layout stays fully usable. Only sealed pieces ever move: pieces still receiving chunks are immovable barriers that partition the arena, and an in-flight upload keeps its exact extent and write cursor. Each relocation copies with overlap-safe ordering, re-hashes the bytes at the new extent against the sealed digest, and only then commits a new arena revision. Because the token never changes, the catalog locator, reads by generation, scrubs and retirements all continue to work while an object is moved and after the node reopens. The reservation response reports `moved_bytes` and `moved_tokens`; a budget of zero (the default) preserves the original first-fit-only behavior.
 
 ### Inspect workload and capacity
 

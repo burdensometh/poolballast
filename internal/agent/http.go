@@ -15,7 +15,8 @@ import (
 )
 
 type reserveRequest struct {
-	Size int64 `json:"size"`
+	Size            int64 `json:"size"`
+	MoveBudgetBytes int64 `json:"move_budget_bytes"`
 }
 
 type VerifyResult struct {
@@ -56,7 +57,7 @@ func (a *Arena) Handler() http.Handler {
 		if err := wire.Decode(w, r, &input); err != nil {
 			return err
 		}
-		result, err := a.Reserve(r.PathValue("token"), input.Size)
+		result, err := a.Reserve(r.PathValue("token"), input.Size, input.MoveBudgetBytes)
 		if err == nil {
 			wire.JSON(w, 200, result)
 		}
@@ -178,9 +179,9 @@ func call[T any](ctx context.Context, c *Client, method, path, kind string, body
 
 func piecePath(token string) string { return "/v1/pieces/" + url.PathEscape(token) }
 
-func (c *Client) Reserve(ctx context.Context, token string, size int64) (Piece, error) {
-	data, _ := json.Marshal(reserveRequest{Size: size})
-	return call[Piece](ctx, c, "PUT", piecePath(token), "application/json", bytes.NewReader(data))
+func (c *Client) Reserve(ctx context.Context, token string, size, moveBudget int64) (ReserveReceipt, error) {
+	data, _ := json.Marshal(reserveRequest{Size: size, MoveBudgetBytes: moveBudget})
+	return call[ReserveReceipt](ctx, c, "PUT", piecePath(token), "application/json", bytes.NewReader(data))
 }
 
 func (c *Client) Piece(ctx context.Context, token string) (Piece, error) {

@@ -19,10 +19,11 @@ func TestArenaRestoresBytesAllocationAndRelease(t *testing.T) {
 		return a
 	}
 	a := open()
-	p, err := a.Reserve("artifact", 4097)
-	if err != nil || p.Blocks != 2 {
-		t.Fatalf("reserve: %+v %v", p, err)
+	receipt, err := a.Reserve("artifact", 4097, 0)
+	if err != nil || receipt.Blocks != 2 {
+		t.Fatalf("reserve: %+v %v", receipt, err)
 	}
+	p := receipt.Piece
 	body := bytes.Repeat([]byte("r"), 4097)
 	first, err := a.Write(p.Token, 0, body[:2048])
 	if err != nil || first.Written != 2048 {
@@ -52,7 +53,7 @@ func TestArenaRestoresBytesAllocationAndRelease(t *testing.T) {
 	if err != nil || !bytes.Equal(data, body[144:1246]) {
 		t.Fatalf("wrong bytes: %d %v", len(data), err)
 	}
-	receipt, err := a.Release(p.Token)
+	releaseReceipt, err := a.Release(p.Token)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +63,7 @@ func TestArenaRestoresBytesAllocationAndRelease(t *testing.T) {
 	a = open()
 	defer a.Close()
 	replayed, err := a.Release(p.Token)
-	if err != nil || replayed != receipt {
+	if err != nil || replayed != releaseReceipt {
 		t.Fatalf("receipt changed: %+v %v", replayed, err)
 	}
 	inventory, err := a.Inventory()
@@ -78,7 +79,7 @@ func TestNoContiguousRoomDespiteFreeBlocks(t *testing.T) {
 	}
 	defer a.Close()
 	for _, tok := range []string{"a", "b", "c", "d"} {
-		if _, err = a.Reserve(tok, 4096); err != nil {
+		if _, err = a.Reserve(tok, 4096, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -92,7 +93,7 @@ func TestNoContiguousRoomDespiteFreeBlocks(t *testing.T) {
 	if err != nil || current.FreeBlocks != 2 || current.LargestFree != 1 {
 		t.Fatalf("bad holes: %+v %v", current, err)
 	}
-	if _, err = a.Reserve("e", 2*4096); !wire.Is(err, "no_space") {
+	if _, err = a.Reserve("e", 2*4096, 0); !wire.Is(err, "no_space") {
 		t.Fatalf("allocation: %v", err)
 	}
 }
