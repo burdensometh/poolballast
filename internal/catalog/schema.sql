@@ -34,6 +34,19 @@ CREATE TABLE IF NOT EXISTS reservations (
 CREATE INDEX IF NOT EXISTS reservations_pool ON reservations(pool, status);
 CREATE INDEX IF NOT EXISTS reservations_expiry ON reservations(expires_at, request_id)
     WHERE status IN ('allocating','open','expiring');
+CREATE TABLE IF NOT EXISTS reservation_groups (
+    group_id TEXT PRIMARY KEY,
+    spec JSONB NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('allocating','open','rejected')),
+    expires_at TIMESTAMPTZ NOT NULL,
+    failure_status BIGINT NOT NULL DEFAULT 0,
+    failure_code TEXT NOT NULL DEFAULT '',
+    failure_message TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS reservation_groups_expiry ON reservation_groups(expires_at, group_id)
+    WHERE status = 'allocating';
 CREATE TABLE IF NOT EXISTS merge_plans (
     id TEXT PRIMARY KEY,
     source TEXT NOT NULL REFERENCES pools(name),

@@ -36,6 +36,18 @@ type Reservation struct {
 	UpdatedAt          time.Time `json:"updated_at"`
 }
 
+type Group struct {
+	ID             string          `json:"group_id"`
+	Spec           json.RawMessage `json:"spec"`
+	Status         string          `json:"status"`
+	ExpiresAt      time.Time       `json:"expires_at"`
+	FailureStatus  int64           `json:"failure_status"`
+	FailureCode    string          `json:"failure_code"`
+	FailureMessage string          `json:"failure_message"`
+	CreatedAt      time.Time       `json:"created_at"`
+	UpdatedAt      time.Time       `json:"updated_at"`
+}
+
 type MergePlan struct {
 	ID        string    `json:"id"`
 	Source    string    `json:"source"`

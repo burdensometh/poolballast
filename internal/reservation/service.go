@@ -219,8 +219,10 @@ func (s *Service) releaseLocked(ctx context.Context, r catalog.Reservation, reas
 }
 
 type SweepResult struct {
-	Released []string          `json:"released"`
-	Deferred map[string]string `json:"deferred"`
+	Released      []string          `json:"released"`
+	Deferred      map[string]string `json:"deferred"`
+	Groups        []string          `json:"groups"`
+	GroupDeferred map[string]string `json:"group_deferred"`
 }
 
 func (s *Service) Sweep(ctx context.Context, limit int64) (SweepResult, error) {
@@ -228,7 +230,10 @@ func (s *Service) Sweep(ctx context.Context, limit int64) (SweepResult, error) {
 	if err != nil {
 		return SweepResult{}, err
 	}
-	result := SweepResult{Released: []string{}, Deferred: make(map[string]string)}
+	result := SweepResult{
+		Released: []string{}, Deferred: make(map[string]string),
+		Groups: []string{}, GroupDeferred: make(map[string]string),
+	}
 	for _, item := range items {
 		err = s.Lock(ctx, item.ID, func() error {
 			current, err := catalog.GetReservation(ctx, s.Store.SQL(), item.ID)
@@ -251,6 +256,20 @@ func (s *Service) Sweep(ctx context.Context, limit int64) (SweepResult, error) {
 			}
 			result.Deferred[item.ID] = fmt.Sprint(err)
 		}
+	}
+	groups, err := catalog.ExpiredAllocatingGroups(ctx, s.Store.SQL(), s.Now(), limit)
+	if err != nil {
+		return result, err
+	}
+	for _, group := range groups {
+		if err = s.settleExpiredGroup(ctx, group.ID); err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return result, err
+			}
+			result.GroupDeferred[group.ID] = fmt.Sprint(err)
+			continue
+		}
+		result.Groups = append(result.Groups, group.ID)
 	}
 	return result, nil
 }

@@ -46,6 +46,8 @@ func (s *Server) Handler() http.Handler {
 	wire.Handle(m, "GET /v1/pools/{pool}/space", s.space)
 	wire.Handle(m, "GET /v1/pools/{pool}/evidence/{token}", s.evidence)
 	wire.Handle(m, "POST /v1/quotes", s.quote)
+	wire.Handle(m, "POST /v1/reservation-groups", s.reserveGroup)
+	wire.Handle(m, "GET /v1/reservation-groups/{id}", s.reservationGroupGet)
 	wire.Handle(m, "POST /v1/reservations", s.reserve)
 	wire.Handle(m, "GET /v1/reservations", s.reservationQueue)
 	wire.Handle(m, "GET /v1/reservations/{id}", s.reservationGet)
@@ -146,6 +148,20 @@ func (s *Server) reserve(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	value, err := s.reservation.Create(r.Context(), req)
+	return result(w, 200, value, err)
+}
+
+func (s *Server) reserveGroup(w http.ResponseWriter, r *http.Request) error {
+	var req reservation.GroupRequest
+	if err := wire.Decode(w, r, &req); err != nil {
+		return err
+	}
+	value, err := s.reservation.CreateGroup(r.Context(), req)
+	return result(w, 200, value, err)
+}
+
+func (s *Server) reservationGroupGet(w http.ResponseWriter, r *http.Request) error {
+	value, err := s.reservation.Group(r.Context(), r.PathValue("id"))
 	return result(w, 200, value, err)
 }
 

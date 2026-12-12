@@ -47,6 +47,17 @@ printf 'sample payload' > run/example.bin
 
 One advancement copies and seals one object, switches its locator, retires its old extent, or marks an exhausted plan complete. The target copy and the authoritative catalog location can be observed separately. New plans enumerate the source's currently published objects. A copy may temporarily occupy physical blocks on both sides. Source blocks become allocatable again after cleanup succeeds on the original agent.
 
+## Reserve an import batch as a group
+
+An import batch must ring-fence the space for all of its objects before any of them may upload. `POST /v1/reservation-groups` takes a `group_id`, a `ttl_seconds` and one `items` list of `object`, `pool`, `size` and `expected_generation` per object, and settles the whole batch atomically:
+
+- The batch commits only when every item fits on its node. Each item then appears as an ordinary reservation named `group_id.object`, ready for the usual chunk and confirm flow.
+- If any item cannot be placed, the whole batch is rejected. Every extent the group already holds is released on the nodes and every catalog row of the group is released, so neither side keeps a placeholder of the group.
+- Batches that race for the same free extents are settled one at a time per pool. Only a batch that still fits in its entirety at commit receives the promise; the others are rejected and leave nothing behind.
+- The group intent is recorded before any node is asked for space. If the control plane stops mid-allocation, repeating the same group document finishes the attempt and always yields the one recorded outcome: the committed view with its original tokens, or the recorded rejection. Placeholders belonging to other requests are never touched.
+
+Keep the exact same document on retry: a group id is bound to its first completed outcome, and a changed document is refused with a conflict. `GET /v1/reservation-groups/{id}` shows the recorded state with the per-item reservations and their physical receipts. Groups left undecided past their deadline are settled as rejected by the reservation sweep.
+
 ## API reference
 
 All mutations use JSON or raw chunk bytes. Capacity and offsets are bytes except fields explicitly suffixed in blocks. An individual chunk is limited to 1 MiB. Synthetic files may contain any bytes.
@@ -54,6 +65,8 @@ All mutations use JSON or raw chunk bytes. Capacity and offsets are bytes except
 | Endpoint | Contract |
 | --- | --- |
 | `POST /v1/reservations` | `request_id`, `object`, `pool`, `size`, `ttl_seconds` and `expected_generation`. Use generation zero for create. Keep the same request ID and tuple on retry. |
+| `POST /v1/reservation-groups` | `group_id`, `ttl_seconds` and `items` of `object`, `pool`, `size`, `expected_generation`. Atomically reserves the whole batch; repeat the same document on retry. |
+| `GET /v1/reservation-groups/{id}` | Recorded batch state with per-item reservations and physical receipts. |
 | `GET /v1/reservations/{id}` | Catalog state and the node's physical receipt, when available. |
 | `PUT /v1/reservations/{id}/chunks?offset=N` | Contiguous staging. A replay within the committed prefix must match its bytes. |
 | `POST /v1/reservations/{id}/confirm` | Seal complete data and commit an authoritative generation. |
@@ -87,6 +100,7 @@ Use `./ballast get -name sample -output run/copy.bin` to download in verified ra
 ```sh
 go test ./...
 python3 -B verify/smoke.py
+python3 -B verify/groups.py
 ```
 
-The smoke scenario uses a fresh registered lab and verifies concurrent uploads, duplicate chunks, catalog cutover, raw-byte identity, physical capacity and cleanup. To use independent Linux containers, bring up the included Compose stack and run the same Python driver. The image build downloads the pinned Go module, while all storage operations run on the isolated lab network.
+The smoke scenario uses a fresh registered lab and verifies concurrent uploads, duplicate chunks, catalog cutover, raw-byte identity, physical capacity and cleanup. The groups scenario starts its own lab processes and verifies atomic batch reservations: all-or-nothing rejection with no leftover placeholders, racing batches, idempotent replay and control-plane crash recovery. To use independent Linux containers, bring up the included Compose stack and run the same Python driver. The image build downloads the pinned Go module, while all storage operations run on the isolated lab network.
