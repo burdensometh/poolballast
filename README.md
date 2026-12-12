@@ -47,6 +47,12 @@ printf 'sample payload' > run/example.bin
 
 One advancement copies and seals one object, switches its locator, retires its old extent, or marks an exhausted plan complete. The target copy and the authoritative catalog location can be observed separately. New plans enumerate the source's currently published objects. A copy may temporarily occupy physical blocks on both sides. Source blocks become allocatable again after cleanup succeeds on the original agent.
 
+### Capacity and node waits
+
+When the target cannot fit the next source object, that object is parked in a `waiting` item state. It stays published in the source pool and keeps its source generation; the target reservation is abandoned so the next attempt starts cleanly. Later objects that do fit keep copying, switching and draining, so a single oversized head does not stall the rest of the plan. Once no other item is actionable, the parked object is retried, and it resumes as soon as the target actually has a contiguous extent for it. An item that already reached `done` is never copied or cleaned up again; each object transitions at most once per state.
+
+If a source or target node is unreachable, the whole plan becomes `waiting` with a `last_error` naming the missing node, and stays there until a health probe succeeds on both endpoints. Items are not retried one at a time as if they each lacked capacity. Workers select plans with `GET /v1/merges?state=active`, which includes both running and paused plans. Parking an item records `merge_waiting`, pausing a plan records `merge_node_wait`, and recovery records `merge_resumed`.
+
 ## API reference
 
 All mutations use JSON or raw chunk bytes. Capacity and offsets are bytes except fields explicitly suffixed in blocks. An individual chunk is limited to 1 MiB. Synthetic files may contain any bytes.
@@ -67,7 +73,8 @@ All mutations use JSON or raw chunk bytes. Capacity and offsets are bytes except
 | `GET /v1/pools/{pool}/scrub?after=&limit=` | Compare recorded object digests with the current arena bytes. |
 | `POST /v1/merges` | `id`, `source` and `target` identify a merge. |
 | `GET /v1/merges/{id}` and `GET /v1/merges/{id}/items` | Persisted plan and item states. |
-| `POST /v1/merges/{id}/advance` | Attempt one state transition. |
+| `GET /v1/merges?state=` | List plans; `active` selects every plan that still has work, including plans paused on a node outage. |
+| `POST /v1/merges/{id}/advance` | Attempt one state transition. Capacity-blocked items return `waiting`; an unreachable endpoint pauses the whole plan. |
 | `POST /v1/sweeps/reservations` | Expire temporary reservations and retry their pending releases. |
 | `POST /v1/sweeps/retirements` | Retry queued retirements. |
 | `GET /v1/events?subject=&after=&limit=` | Journal page using sequence as its cursor. |

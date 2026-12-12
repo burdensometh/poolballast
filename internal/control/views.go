@@ -25,7 +25,7 @@ func (s *Server) activity(w http.ResponseWriter, r *http.Request) error {
 func (s *Server) plans(w http.ResponseWriter, r *http.Request) error {
 	q := r.URL.Query()
 	state := q.Get("state")
-	if state != "" && state != "running" && state != "complete" {
+	if state != "" && state != "running" && state != "waiting" && state != "complete" && state != "active" {
 		return wire.Bad("invalid merge plan state")
 	}
 	limit, err := wire.Integer(r, "limit", 50, 1, 500)

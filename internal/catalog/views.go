@@ -12,8 +12,11 @@ type ItemCount struct {
 	Bytes int64  `json:"bytes"`
 }
 
+// Plans pages through merge plans. The selector "active" matches plans that
+// still have work: both running plans and plans paused on a node outage.
 func Plans(ctx context.Context, q Queryer, state, after string, limit int64) ([]MergePlan, error) {
-	const query = `SELECT ` + planFields + ` FROM merge_plans WHERE ($1='' OR state=$1)
+	const query = `SELECT ` + planFields + ` FROM merge_plans
+	WHERE ($1='' OR ($1='active' AND state<>'complete') OR state=$1)
 	AND id COLLATE "C" > $2 ORDER BY id COLLATE "C" LIMIT $3`
 	return collect(ctx, q, scanPlan, query, state, after, limit)
 }
@@ -57,7 +60,7 @@ func (s *Store) PlanOverview(ctx context.Context, id string, limit int64) (Merge
 		if err != nil {
 			return err
 		}
-		query := "SELECT min(updated_at) FROM merge_items WHERE plan_id=$1 AND state IN('pending','copied','switched')"
+		query := "SELECT min(updated_at) FROM merge_items WHERE plan_id=$1 AND state IN('pending','waiting','copied','switched')"
 		if err = tx.QueryRowContext(ctx, query, id).Scan(&summary.OldestPending); err != nil {
 			return err
 		}

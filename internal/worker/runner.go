@@ -137,7 +137,7 @@ func (r *Runner) advancePage(ctx context.Context) ([]StepResult, []string, error
 	deferred := []string{}
 	page, cancel := context.WithTimeout(ctx, r.config.ActionTimeout)
 	defer cancel()
-	rows, err := catalog.Plans(page, r.store.SQL(), "running", r.mergeCursor, r.config.MergePage)
+	rows, err := catalog.Plans(page, r.store.SQL(), "active", r.mergeCursor, r.config.MergePage)
 	if err != nil {
 		return steps, deferred, err
 	}

@@ -178,6 +178,13 @@ func call[T any](ctx context.Context, c *Client, method, path, kind string, body
 
 func piecePath(token string) string { return "/v1/pieces/" + url.PathEscape(token) }
 
+// Health probes the node without touching any piece. Callers use it to tell a
+// lost node apart from a node that is up but temporarily out of room.
+func (c *Client) Health(ctx context.Context) error {
+	_, err := call[map[string]string](ctx, c, "GET", "/health", "", nil)
+	return err
+}
+
 func (c *Client) Reserve(ctx context.Context, token string, size int64) (Piece, error) {
 	data, _ := json.Marshal(reserveRequest{Size: size})
 	return call[Piece](ctx, c, "PUT", piecePath(token), "application/json", bytes.NewReader(data))

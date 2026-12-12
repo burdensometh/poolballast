@@ -38,11 +38,17 @@ CREATE TABLE IF NOT EXISTS merge_plans (
     id TEXT PRIMARY KEY,
     source TEXT NOT NULL REFERENCES pools(name),
     target TEXT NOT NULL REFERENCES pools(name),
-    state TEXT NOT NULL CHECK (state IN ('running','complete')),
+    state TEXT NOT NULL CHECK (state IN ('running','waiting','complete')),
+    last_error TEXT NOT NULL DEFAULT '',
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     CHECK (source <> target)
 );
+-- Widen states and add the pause message on catalogs created before waiting
+-- merges existed; CREATE TABLE IF NOT EXISTS leaves such tables untouched.
+ALTER TABLE merge_plans ADD COLUMN IF NOT EXISTS last_error TEXT NOT NULL DEFAULT '';
+ALTER TABLE merge_plans DROP CONSTRAINT IF EXISTS merge_plans_state_check;
+ALTER TABLE merge_plans ADD CONSTRAINT merge_plans_state_check CHECK (state IN ('running','waiting','complete'));
 CREATE TABLE IF NOT EXISTS merge_items (
     plan_id TEXT NOT NULL REFERENCES merge_plans(id),
     object_name TEXT NOT NULL,
@@ -51,11 +57,13 @@ CREATE TABLE IF NOT EXISTS merge_items (
     target_token TEXT NOT NULL UNIQUE,
     size_bytes BIGINT NOT NULL,
     digest TEXT NOT NULL,
-    state TEXT NOT NULL CHECK (state IN ('pending','copied','switched','done','obsolete')),
+    state TEXT NOT NULL CHECK (state IN ('pending','waiting','copied','switched','done','obsolete')),
     last_error TEXT NOT NULL DEFAULT '',
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (plan_id, object_name)
 );
+ALTER TABLE merge_items DROP CONSTRAINT IF EXISTS merge_items_state_check;
+ALTER TABLE merge_items ADD CONSTRAINT merge_items_state_check CHECK (state IN ('pending','waiting','copied','switched','done','obsolete'));
 CREATE INDEX IF NOT EXISTS merge_items_state ON merge_items(plan_id,state,object_name);
 CREATE TABLE IF NOT EXISTS retirements (
     token TEXT PRIMARY KEY,

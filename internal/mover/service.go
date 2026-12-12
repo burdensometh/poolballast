@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"poolballast/internal/agent"
@@ -76,6 +77,19 @@ func (s *Service) Advance(ctx context.Context, id string) (Step, error) {
 		if plan.State == "complete" {
 			return nil
 		}
+		if plan.State == "waiting" {
+			// A plan paused for a lost node is not retried item by item. Probe
+			// the endpoints first and only resume once both answer again.
+			down := s.outage(ctx, plan)
+			if down != "" {
+				step.Plan, err = s.pausePlan(ctx, plan, down)
+				return err
+			}
+			if plan, err = s.resumePlan(ctx, plan); err != nil {
+				return err
+			}
+			step.Plan = plan
+		}
 		item, err := catalog.NextItem(ctx, s.Store.SQL(), id)
 		if wire.Is(err, "missing") {
 			step.Plan, err = s.complete(ctx, id)
@@ -92,10 +106,91 @@ func (s *Service) Advance(ctx context.Context, id string) (Step, error) {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		if wire.Is(err, "no_space") {
+			// The target is reachable but has no contiguous room right now.
+			// Park this object and let later objects keep moving; NextItem
+			// offers it again once the others are exhausted.
+			step.Item = &item
+			return s.pauseItem(ctx, &item, err)
+		}
+		if down := s.outage(ctx, plan); down != "" {
+			step.Item = nil
+			step.Plan, err = s.pausePlan(ctx, plan, down)
+			return err
+		}
 		writeErr := catalog.ItemState(ctx, s.Store.SQL(), item, item.State, err.Error())
 		return errors.Join(err, writeErr)
 	})
 	return step, err
+}
+
+// outage reports why a plan cannot reach its endpoints, naming the node that
+// failed. An empty string means both endpoints answered a health probe.
+func (s *Service) outage(ctx context.Context, p catalog.MergePlan) string {
+	probe, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	var down []string
+	for _, name := range []string{p.Source, p.Target} {
+		client, err := s.Nodes.Get(probe, name)
+		if err == nil {
+			err = client.Health(probe)
+		}
+		if err != nil {
+			down = append(down, name+": "+err.Error())
+		}
+	}
+	if len(down) == 0 {
+		return ""
+	}
+	return "waiting for node recovery: " + strings.Join(down, "; ")
+}
+
+func (s *Service) pausePlan(ctx context.Context, p catalog.MergePlan, message string) (catalog.MergePlan, error) {
+	if p.State == "waiting" && p.LastError == message {
+		return p, nil
+	}
+	var result catalog.MergePlan
+	err := s.Store.Tx(ctx, func(tx *sql.Tx) error {
+		var err error
+		result, err = catalog.SetPlanState(ctx, tx, p.ID, "waiting", message)
+		if err != nil {
+			return err
+		}
+		if p.State != "waiting" {
+			return catalog.EventAt(ctx, tx, "merge_node_wait", p.ID, map[string]string{"detail": message})
+		}
+		return nil
+	})
+	return result, err
+}
+
+func (s *Service) resumePlan(ctx context.Context, p catalog.MergePlan) (catalog.MergePlan, error) {
+	var result catalog.MergePlan
+	err := s.Store.Tx(ctx, func(tx *sql.Tx) error {
+		var err error
+		result, err = catalog.SetPlanState(ctx, tx, p.ID, "running", "")
+		if err != nil {
+			return err
+		}
+		return catalog.EventAt(ctx, tx, "merge_resumed", p.ID, map[string]string{"source": p.Source, "target": p.Target})
+	})
+	return result, err
+}
+
+// pauseItem records an object that cannot fit on the target yet. The object
+// stays published in the source pool and keeps its source generation; only the
+// target reservation is abandoned, so a later attempt starts cleanly.
+func (s *Service) pauseItem(ctx context.Context, item *catalog.MergeItem, cause error) error {
+	message := cause.Error()
+	if item.State == "waiting" {
+		item.LastError = message
+		return catalog.ItemState(ctx, s.Store.SQL(), *item, "waiting", message)
+	}
+	return s.changeWithError(ctx, item, "waiting", message, func(tx *sql.Tx) error {
+		return catalog.EventAt(ctx, tx, "merge_waiting", item.PlanID, map[string]any{
+			"object": item.Object, "target": item.TargetToken, "detail": message,
+		})
+	})
 }
 
 func (s *Service) complete(ctx context.Context, id string) (catalog.MergePlan, error) {
@@ -113,7 +208,7 @@ func (s *Service) complete(ctx context.Context, id string) (catalog.MergePlan, e
 
 func (s *Service) advanceOne(ctx context.Context, p catalog.MergePlan, item *catalog.MergeItem) error {
 	switch item.State {
-	case "pending":
+	case "pending", "waiting":
 		return s.copy(ctx, p, item)
 	case "copied":
 		return s.cutover(ctx, p, item)
@@ -228,15 +323,19 @@ func (s *Service) drain(ctx context.Context, item *catalog.MergeItem) error {
 }
 
 func (s *Service) change(ctx context.Context, item *catalog.MergeItem, state string, effect func(*sql.Tx) error) error {
+	return s.changeWithError(ctx, item, state, "", effect)
+}
+
+func (s *Service) changeWithError(ctx context.Context, item *catalog.MergeItem, state, message string, effect func(*sql.Tx) error) error {
 	err := s.Store.Tx(ctx, func(tx *sql.Tx) error {
 		if err := effect(tx); err != nil {
 			return err
 		}
-		return catalog.ItemState(ctx, tx, *item, state, "")
+		return catalog.ItemState(ctx, tx, *item, state, message)
 	})
 	if err == nil {
 		item.State = state
-		item.LastError = ""
+		item.LastError = message
 		item.UpdatedAt = time.Now().UTC()
 	}
 	return err

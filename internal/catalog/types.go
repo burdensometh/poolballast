@@ -41,6 +41,7 @@ type MergePlan struct {
 	Source    string    `json:"source"`
 	Target    string    `json:"target"`
 	State     string    `json:"state"`
+	LastError string    `json:"last_error,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }

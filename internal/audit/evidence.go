@@ -122,7 +122,7 @@ func explain(out Evidence) string {
 		return "reserved"
 	case out.Piece != nil:
 		for _, ref := range out.Transfers {
-			if ref.Role == "target" && (ref.State == "pending" || ref.State == "copied") {
+			if ref.Role == "target" && (ref.State == "pending" || ref.State == "waiting" || ref.State == "copied") {
 				return "merge_destination"
 			}
 		}
