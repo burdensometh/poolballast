@@ -29,6 +29,10 @@ type Request struct {
 	Size               int64  `json:"size"`
 	TTLSeconds         int64  `json:"ttl_seconds"`
 	ExpectedGeneration int64  `json:"expected_generation"`
+	// RetentionSeconds optionally overrides the default window during which a
+	// generation replaced by this reservation remains readable. Zero adopts the
+	// server default; values above 7 days are rejected.
+	RetentionSeconds int64 `json:"retention_seconds,omitempty"`
 }
 
 type View struct {
@@ -46,6 +50,9 @@ func validate(r Request) error {
 	}
 	if r.TTLSeconds < 1 || r.TTLSeconds > 86400 {
 		return wire.Bad("ttl_seconds must be between 1 and 86400")
+	}
+	if r.RetentionSeconds < 0 || r.RetentionSeconds > 7*86400 {
+		return wire.Bad("retention_seconds must be between 0 and 604800")
 	}
 	return nil
 }
@@ -65,6 +72,9 @@ func (s *Service) Create(ctx context.Context, input Request) (View, error) {
 		}
 		if current.Pool != input.Pool || current.Object != input.Object || current.Size != input.Size ||
 			current.ExpectedGeneration != input.ExpectedGeneration {
+			return wire.Conflict("request identity already bound to different conditions")
+		}
+		if current.RetentionSeconds != input.RetentionSeconds {
 			return wire.Conflict("request identity already bound to different conditions")
 		}
 		if current.Status != "allocating" {
@@ -103,7 +113,8 @@ func (s *Service) start(ctx context.Context, input Request) (catalog.Reservation
 	}
 	candidate := catalog.Reservation{
 		ID: input.ID, Object: input.Object, Pool: input.Pool, Size: input.Size, Token: wire.Token(),
-		ExpectedGeneration: input.ExpectedGeneration, ExpiresAt: s.Now().UTC().Add(time.Duration(input.TTLSeconds) * time.Second),
+		ExpectedGeneration: input.ExpectedGeneration, RetentionSeconds: input.RetentionSeconds,
+		ExpiresAt: s.Now().UTC().Add(time.Duration(input.TTLSeconds) * time.Second),
 	}
 	var result catalog.Reservation
 	err := s.Store.Tx(ctx, func(tx *sql.Tx) error {

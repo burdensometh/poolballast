@@ -47,6 +47,16 @@ printf 'sample payload' > run/example.bin
 
 One advancement copies and seals one object, switches its locator, retires its old extent, or marks an exhausted plan complete. The target copy and the authoritative catalog location can be observed separately. New plans enumerate the source's currently published objects. A copy may temporarily occupy physical blocks on both sides. Source blocks become allocatable again after cleanup succeeds on the original agent.
 
+## Keep an overwritten generation readable
+
+When a confirmed upload overwrites a name that is already published, the previous generation is not immediately released. Its catalog identity is copied into `object_history` and its physical retirement is deferred to a retention deadline (`retain_until`). For that window:
+
+- `GET /v1/objects/{name}?generation=N` returns the older descriptor with its own `retained_until`.
+- `GET /v1/objects/{name}/bytes?generation=N` streams the older bytes from the pool that still holds them.
+- The current generation keeps reading and writing normally through the same endpoints without a `generation` parameter.
+
+Retention is tied to the generation, not to the name, so a later merge that moves the current object to the other pool leaves the older generation's history and physical copy intact. When the window ends, `POST /v1/sweeps/retirements` reclaims that extent at most once: the retirement row records the release, the history row is marked `reclaimed`, and a replay or a failed-then-retried release cannot free the current generation or revive the old identifier. A generation read after its window has closed is reported missing.
+
 ## API reference
 
 All mutations use JSON or raw chunk bytes. Capacity and offsets are bytes except fields explicitly suffixed in blocks. An individual chunk is limited to 1 MiB. Synthetic files may contain any bytes.
@@ -59,8 +69,8 @@ All mutations use JSON or raw chunk bytes. Capacity and offsets are bytes except
 | `POST /v1/reservations/{id}/confirm` | Seal complete data and commit an authoritative generation. |
 | `DELETE /v1/reservations/{id}` | Release a reservation without a published result. Release of a delivered object uses object deletion. |
 | `GET /v1/objects?pool=&after=&limit=` | Ordered directory by object name with a keyset cursor. |
-| `GET /v1/objects/{name}` | Current location, size, digest and generation. |
-| `GET /v1/objects/{name}/bytes?offset=N&limit=N` | Read bytes from the object, clamped to the published size. |
+| `GET /v1/objects/{name}` | Current location, size, digest and generation. Add `?generation=N` to address a superseded generation that is still inside its retention window. |
+| `GET /v1/objects/{name}/bytes?offset=N&limit=N` | Read bytes from the object, clamped to the published size. Add `?generation=N` to read a retained older generation. |
 | `DELETE /v1/objects/{name}?generation=N` | Delete that generation and enqueue the physical retirement. |
 | `GET /v1/pools/{pool}/inventory` | Active real extents, staged/sealed counts, largest free region and node revision. |
 | `GET /v1/pools/{pool}/audit` | Independently captured SQL and physical views. |
@@ -69,16 +79,17 @@ All mutations use JSON or raw chunk bytes. Capacity and offsets are bytes except
 | `GET /v1/merges/{id}` and `GET /v1/merges/{id}/items` | Persisted plan and item states. |
 | `POST /v1/merges/{id}/advance` | Attempt one state transition. |
 | `POST /v1/sweeps/reservations` | Expire temporary reservations and retry their pending releases. |
-| `POST /v1/sweeps/retirements` | Retry queued retirements. |
+| `POST /v1/sweeps/retirements` | Retry queued retirements whose retention window has ended. |
+| `GET /v1/history?name=&state=&after=&limit=` | Retained and reclaimed superseded generations, cursor on token. |
 | `GET /v1/events?subject=&after=&limit=` | Journal page using sequence as its cursor. |
 
-A node also serves `/v1/inventory`, `/v1/pieces/{token}` and `/v1/pieces/{token}/verify`. The node filesystem supplies the bytes used for verification. Query the provisioned PostgreSQL database using `psql "$BALLAST_DSN"` when direct evidence is helpful. Tables include `reservations`, `objects`, `merge_items` and `retirements`.
+A node also serves `/v1/inventory`, `/v1/pieces/{token}` and `/v1/pieces/{token}/verify`. The node filesystem supplies the bytes used for verification. Query the provisioned PostgreSQL database using `psql "$BALLAST_DSN"` when direct evidence is helpful. Tables include `reservations`, `objects`, `object_history`, `merge_items` and `retirements`.
 
 ### Inspect workload and capacity
 
 Use `GET /v1/node-status` to verify each registered agent and its arena length. `GET /v1/pools/{pool}/activity` reads the control-plane ledger. `GET /v1/pools/{pool}/space?size=8192&size=65536&windows=8` shows hole sizes, fit counts and occupancy by physical region. `POST /v1/quotes` takes `pools` and a list of `objects` with `name` and `bytes`. It simulates ordered first fit against each pool's observed revision and creates no reservation.
 
-`GET /v1/reservations?pool=north&status=active&before=2026-12-31T00:00:00Z` lists live claims and expiry totals. `GET /v1/merges/{id}/overview` shows durable stage counts and recent failures. `GET /v1/retirements` lists pending and completed releases. `GET /v1/pools/{pool}/evidence/{token}` combines claims, the currently observed piece, and any physical receipt for that token.
+`GET /v1/reservations?pool=north&status=active&before=2026-12-31T00:00:00Z` lists live claims and expiry totals. `GET /v1/merges/{id}/overview` shows durable stage counts and recent failures. `GET /v1/retirements` lists pending and completed releases, and `GET /v1/history` lists retained and reclaimed superseded generations. `GET /v1/pools/{pool}/evidence/{token}` combines claims, the currently observed piece, and any physical receipt for that token.
 
 Use `./ballast get -name sample -output run/copy.bin` to download in verified ranges. It checks the generation and digest before publishing the local file. `./ballast worker -once` runs a bounded maintenance pass using the same catalog and agents. Run `./ballast worker` for periodic advancement and sweeps. For a stopped agent, `./ballast disk-check -volume run/north -digests` reads the persisted allocation map and verifies sealed bytes against their digests.
 

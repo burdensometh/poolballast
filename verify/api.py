@@ -45,11 +45,14 @@ def await_http(path, base=CONTROL):
     raise RuntimeError(f"service did not answer {base}{path}")
 
 
-def reserve(rid, pool, size, obj=None, ttl=300, generation=0, expected=200):
-    return call("/v1/reservations", "POST", {
+def reserve(rid, pool, size, obj=None, ttl=300, generation=0, expected=200, retention=None):
+    body = {
         "request_id": rid, "object": obj or rid, "pool": pool, "size": size,
         "expected_generation": generation, "ttl_seconds": ttl,
-    }, expected)
+    }
+    if retention is not None:
+        body["retention_seconds"] = retention
+    return call("/v1/reservations", "POST", body, expected)
 
 
 def append(rid, offset, block, expected=200):
@@ -64,9 +67,9 @@ def get_obj(name, expected=200):
     return call(f"/v1/objects/{name}", expected=expected)
 
 
-def put(name, pool, data, rid=None, generation=0):
+def put(name, pool, data, rid=None, generation=0, retention=None):
     rid = name if rid is None else rid
-    reserve(rid, pool, len(data), name, generation=generation)
+    reserve(rid, pool, len(data), name, generation=generation, retention=retention)
     for off in range(0, len(data), CHUNK):
         part = data[off:off + CHUNK]
         assert append(rid, off, part)["written"] == off + len(part)
@@ -75,8 +78,11 @@ def put(name, pool, data, rid=None, generation=0):
     return get_obj(name)
 
 
-def object_bytes(name, expected=200):
-    return call(f"/v1/objects/{name}/bytes", expected=expected)
+def object_bytes(name, expected=200, generation=None):
+    path = f"/v1/objects/{name}/bytes"
+    if generation is not None:
+        path += f"?generation={generation}"
+    return call(path, expected=expected)
 
 
 def inventory(pool):
@@ -110,6 +116,18 @@ def items(id):
 
 def advance(id, expected=200):
     return call(f"/v1/merges/{id}/advance", "POST", expected=expected)
+
+
+def advance_until(id, state):
+    """Advance a merge plan until the current item or plan reaches state."""
+    for _ in range(64):
+        step = advance(id)
+        item = step.get("item")
+        if item and item.get("state") == state:
+            return step
+        if step.get("plan", {}).get("state") == state:
+            return step
+    raise AssertionError(f"merge {id} did not reach {state}")
 
 
 def register(endpoints):

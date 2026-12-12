@@ -59,9 +59,13 @@ func downloadFile(ctx context.Context, args []string) error {
 	return json.NewEncoder(os.Stdout).Encode(result)
 }
 
-func (c apiClient) loadObject(ctx context.Context, name string) (catalog.Object, error) {
+func (c apiClient) loadObject(ctx context.Context, name string, generation int64) (catalog.Object, error) {
 	var object catalog.Object
-	res, err := c.do(ctx, "GET", "/v1/objects/"+name, "", nil)
+	path := "/v1/objects/" + name
+	if generation > 0 {
+		path += "?generation=" + strconv.FormatInt(generation, 10)
+	}
+	res, err := c.do(ctx, "GET", path, "", nil)
 	if err != nil {
 		return object, err
 	}
@@ -78,12 +82,15 @@ func (c apiClient) loadObject(ctx context.Context, name string) (catalog.Object,
 
 func (c apiClient) download(ctx context.Context, opts downloadOptions) (downloadResult, error) {
 	var result downloadResult
-	object, err := c.loadObject(ctx, opts.name)
+	object, err := c.loadObject(ctx, opts.name, opts.generation)
 	if err != nil {
 		return result, err
 	}
 	if opts.generation != 0 && opts.generation != object.Generation {
 		return result, fmt.Errorf("requested generation %d, current generation is %d", opts.generation, object.Generation)
+	}
+	if object.Generation < 1 {
+		return result, fmt.Errorf("response contains an incomplete object descriptor")
 	}
 	dir := filepath.Dir(opts.path)
 	if !opts.replace {
@@ -137,7 +144,7 @@ func (c apiClient) downloadRanges(ctx context.Context, opts downloadOptions, obj
 }
 
 func (c apiClient) downloadRange(ctx context.Context, object catalog.Object, offset, size int64, out io.Writer) (string, error) {
-	path := fmt.Sprintf("/v1/objects/%s/bytes?offset=%d&limit=%d", object.Name, offset, size)
+	path := fmt.Sprintf("/v1/objects/%s/bytes?offset=%d&limit=%d&generation=%d", object.Name, offset, size, object.Generation)
 	res, err := c.do(ctx, "GET", path, "", nil)
 	if err != nil {
 		return "", err

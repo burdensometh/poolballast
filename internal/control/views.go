@@ -63,3 +63,20 @@ func (s *Server) retirement(w http.ResponseWriter, r *http.Request) error {
 	value, err := catalog.GetRetirement(r.Context(), s.store.SQL(), r.PathValue("token"))
 	return result(w, 200, value, err)
 }
+
+func (s *Server) histories(w http.ResponseWriter, r *http.Request) error {
+	name := r.URL.Query().Get("name")
+	if name != "" && !wire.Name(name) {
+		return wire.Bad("invalid object name")
+	}
+	state := r.URL.Query().Get("state")
+	if state != "" && state != "retained" && state != "reclaimed" {
+		return wire.Bad("invalid history state")
+	}
+	limit, err := wire.Integer(r, "limit", 200, 1, 500)
+	if err != nil {
+		return err
+	}
+	value, err := s.store.History(r.Context(), name, state, r.URL.Query().Get("after"), limit)
+	return result(w, 200, value, err)
+}

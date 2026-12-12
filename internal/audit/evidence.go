@@ -11,18 +11,19 @@ import (
 )
 
 type Evidence struct {
-	Token       string               `json:"token"`
-	Pool        string               `json:"pool"`
-	SQLReadAt   time.Time            `json:"sql_read_at"`
-	NodeReadAt  time.Time            `json:"node_read_at"`
-	Object      *catalog.Object      `json:"object,omitempty"`
-	Reservation *catalog.Reservation `json:"reservation,omitempty"`
-	Retirement  *catalog.Retirement  `json:"retirement,omitempty"`
-	Transfers   []TransferTrace      `json:"transfers"`
-	Piece       *agent.Piece         `json:"piece,omitempty"`
-	Release     *agent.Release       `json:"release,omitempty"`
-	NodeError   string               `json:"node_error,omitempty"`
-	Role        string               `json:"role"`
+	Token       string                 `json:"token"`
+	Pool        string                 `json:"pool"`
+	SQLReadAt   time.Time              `json:"sql_read_at"`
+	NodeReadAt  time.Time              `json:"node_read_at"`
+	Object      *catalog.Object        `json:"object,omitempty"`
+	History     *catalog.ObjectHistory `json:"history,omitempty"`
+	Reservation *catalog.Reservation   `json:"reservation,omitempty"`
+	Retirement  *catalog.Retirement    `json:"retirement,omitempty"`
+	Transfers   []TransferTrace        `json:"transfers"`
+	Piece       *agent.Piece           `json:"piece,omitempty"`
+	Release     *agent.Release         `json:"release,omitempty"`
+	NodeError   string                 `json:"node_error,omitempty"`
+	Role        string                 `json:"role"`
 }
 
 type TransferTrace struct {
@@ -56,6 +57,12 @@ func (s *Service) evidenceSQL(ctx context.Context, out *Evidence) error {
 		if err == nil {
 			out.Object = &object
 		} else if !wire.Is(err, "missing") {
+			return err
+		}
+		history, err := catalog.HistoryByToken(ctx, tx, out.Token)
+		if err == nil && history.Pool == out.Pool {
+			out.History = &history
+		} else if err != nil && !wire.Is(err, "missing") {
 			return err
 		}
 		reservation, err := catalog.ReservationByToken(ctx, tx, out.Pool, out.Token)
@@ -114,6 +121,10 @@ func explain(out Evidence) string {
 			return "directory_mismatch"
 		}
 		return "published"
+	case out.History != nil && out.History.State == "retained" && out.Piece != nil:
+		return "retained_generation"
+	case out.History != nil:
+		return "reclaimed_generation"
 	case out.Object != nil:
 		return "published_missing"
 	case out.Piece != nil && out.Retirement != nil && out.Retirement.FreedAt == nil:

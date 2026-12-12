@@ -5,11 +5,11 @@ import (
 	"time"
 )
 
-const retirementFields = "token,pool,reason,object_name,created_at,freed_at,COALESCE(blocks,0),attempts,last_error"
+const retirementFields = "token,pool,reason,object_name,created_at,freed_at,COALESCE(blocks,0),attempts,last_error,retain_until"
 
 func scanRetirement(s Scanner) (Retirement, error) {
 	var r Retirement
-	err := s.Scan(&r.Token, &r.Pool, &r.Reason, &r.Object, &r.CreatedAt, &r.FreedAt, &r.Blocks, &r.Attempts, &r.LastError)
+	err := s.Scan(&r.Token, &r.Pool, &r.Reason, &r.Object, &r.CreatedAt, &r.FreedAt, &r.Blocks, &r.Attempts, &r.LastError, &r.RetainUntil)
 	return r, err
 }
 
@@ -19,13 +19,27 @@ func Retire(ctx context.Context, q Queryer, token, pool, object, reason string) 
 	return err
 }
 
+// RetireAfter records a physical release that must wait until retainUntil.
+// It never shortens an existing deferral.
+func RetireAfter(ctx context.Context, q Queryer, token, pool, object, reason string, retainUntil time.Time) error {
+	_, err := q.ExecContext(ctx,
+		"INSERT INTO retirements(token,pool,reason,object_name,retain_until) VALUES($1,$2,$3,$4,$5) "+
+			"ON CONFLICT(token) DO UPDATE SET retain_until=GREATEST(COALESCE(retirements.retain_until,$5),$5) "+
+			"WHERE retirements.freed_at IS NULL",
+		token, pool, reason, object, retainUntil)
+	return err
+}
+
 func GetRetirement(ctx context.Context, q Queryer, token string) (Retirement, error) {
 	return scanOne(q.QueryRowContext(ctx, "SELECT "+retirementFields+" FROM retirements WHERE token=$1", token), scanRetirement, "retirement")
 }
 
-func PendingRetirements(ctx context.Context, q Queryer, limit int64) ([]Retirement, error) {
+// DueRetirements lists unreleased tokens whose retention window has ended. Rows
+// still inside their retention window are deliberately excluded so a caller can
+// keep reading an older generation until then.
+func DueRetirements(ctx context.Context, q Queryer, now time.Time, limit int64) ([]Retirement, error) {
 	return collect(ctx, q, scanRetirement, "SELECT "+retirementFields+" FROM retirements WHERE freed_at IS NULL "+
-		"ORDER BY attempts,created_at,token LIMIT $1", limit)
+		"AND (retain_until IS NULL OR retain_until<=$1) ORDER BY attempts,created_at,token LIMIT $2", now, limit)
 }
 
 func PoolRetirements(ctx context.Context, q Queryer, pool string) ([]Retirement, error) {

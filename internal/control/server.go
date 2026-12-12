@@ -66,6 +66,7 @@ func (s *Server) Handler() http.Handler {
 	wire.Handle(m, "POST /v1/sweeps/retirements", s.retirementSweep)
 	wire.Handle(m, "GET /v1/retirements", s.retirementPage)
 	wire.Handle(m, "GET /v1/retirements/{token}", s.retirement)
+	wire.Handle(m, "GET /v1/history", s.histories)
 	wire.Handle(m, "GET /v1/events", s.events)
 	active := make(chan struct{}, 16)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -188,7 +189,11 @@ func (s *Server) objects(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (s *Server) object(w http.ResponseWriter, r *http.Request) error {
-	value, err := s.upload.Object(r.Context(), r.PathValue("name"))
+	generation, err := wire.Integer(r, "generation", 0, 0, 1<<62)
+	if err != nil {
+		return err
+	}
+	value, err := s.upload.ObjectGeneration(r.Context(), r.PathValue("name"), generation)
 	return result(w, 200, value, err)
 }
 
@@ -201,7 +206,11 @@ func (s *Server) read(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	data, err := s.upload.Read(r.Context(), r.PathValue("name"), offset, length)
+	generation, err := wire.Integer(r, "generation", 0, 0, 1<<62)
+	if err != nil {
+		return err
+	}
+	data, err := s.upload.Read(r.Context(), r.PathValue("name"), generation, offset, length)
 	if err != nil {
 		return err
 	}

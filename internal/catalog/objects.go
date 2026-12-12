@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"time"
 
 	"poolballast/internal/wire"
 )
@@ -33,7 +34,7 @@ func AllPoolObjects(ctx context.Context, q Queryer, pool string) ([]Object, erro
 	return collect(ctx, q, scanObject, "SELECT "+objectFields+" FROM objects WHERE pool=$1 ORDER BY name COLLATE \"C\"", pool)
 }
 
-func Replace(ctx context.Context, tx *sql.Tx, r Reservation, digest string) (Object, error) {
+func Replace(ctx context.Context, tx *sql.Tx, r Reservation, digest string, retainUntil time.Time) (Object, error) {
 	// Row exists even when the object is deleted, so an old generation cannot
 	// accidentally match a later incarnation of the same object.
 	if _, err := tx.ExecContext(ctx, "INSERT INTO generations(name,sequence) VALUES($1,1) ON CONFLICT DO NOTHING", r.Object); err != nil {
@@ -51,7 +52,13 @@ func Replace(ctx context.Context, tx *sql.Tx, r Reservation, digest string) (Obj
 		return Object{}, wire.Conflict("object generation changed")
 	}
 	if old.Token != "" {
-		if err := Retire(ctx, tx, old.Token, old.Pool, old.Name, "object_replaced"); err != nil {
+		// Preserve the replaced generation's identity and defer its physical
+		// release so a caller that already holds the old token can still read
+		// the bytes for the retention window.
+		if err := RecordHistory(ctx, tx, old, retainUntil); err != nil {
+			return Object{}, err
+		}
+		if err := RetireAfter(ctx, tx, old.Token, old.Pool, old.Name, "object_replaced", retainUntil); err != nil {
 			return Object{}, err
 		}
 	}

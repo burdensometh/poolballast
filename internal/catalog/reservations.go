@@ -5,12 +5,12 @@ import (
 	"time"
 )
 
-const reservationFields = "request_id,object_name,pool,token,size_bytes,expected_generation,status,expires_at,COALESCE(generation,0),COALESCE(digest,''),COALESCE(block_count,0),updated_at"
+const reservationFields = "request_id,object_name,pool,token,size_bytes,expected_generation,status,expires_at,COALESCE(generation,0),COALESCE(digest,''),COALESCE(block_count,0),COALESCE(retention_seconds,0),updated_at"
 
 func scanReservation(s Scanner) (Reservation, error) {
 	var r Reservation
 	err := s.Scan(&r.ID, &r.Object, &r.Pool, &r.Token, &r.Size, &r.ExpectedGeneration, &r.Status,
-		&r.ExpiresAt, &r.Generation, &r.Digest, &r.Blocks, &r.UpdatedAt)
+		&r.ExpiresAt, &r.Generation, &r.Digest, &r.Blocks, &r.RetentionSeconds, &r.UpdatedAt)
 	return r, err
 }
 
@@ -19,9 +19,9 @@ func GetReservation(ctx context.Context, q Queryer, id string) (Reservation, err
 }
 
 func StartReservation(ctx context.Context, q Queryer, r Reservation) (Reservation, error) {
-	query := "INSERT INTO reservations(request_id,object_name,pool,token,size_bytes,expected_generation,status,expires_at) " +
-		"VALUES($1,$2,$3,$4,$5,$6,'allocating',$7) ON CONFLICT(request_id) DO NOTHING RETURNING " + reservationFields
-	return scanOne(q.QueryRowContext(ctx, query, r.ID, r.Object, r.Pool, r.Token, r.Size, r.ExpectedGeneration, r.ExpiresAt), scanReservation, "new reservation")
+	query := "INSERT INTO reservations(request_id,object_name,pool,token,size_bytes,expected_generation,status,expires_at,retention_seconds) " +
+		"VALUES($1,$2,$3,$4,$5,$6,'allocating',$7,$8) ON CONFLICT(request_id) DO NOTHING RETURNING " + reservationFields
+	return scanOne(q.QueryRowContext(ctx, query, r.ID, r.Object, r.Pool, r.Token, r.Size, r.ExpectedGeneration, r.ExpiresAt, r.RetentionSeconds), scanReservation, "new reservation")
 }
 
 func OpenReservation(ctx context.Context, q Queryer, id string, blocks int64) (Reservation, error) {

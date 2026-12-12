@@ -103,6 +103,11 @@ FROM retirements WHERE pool=$1 AND freed_at IS NULL`, pool)
 	return activity, err
 }
 
+// History exposes the retained/reclaimed generation record through the store.
+func (s *Store) History(ctx context.Context, name, state, after string, limit int64) ([]ObjectHistory, error) {
+	return HistoryPage(ctx, s.SQL(), name, state, after, limit)
+}
+
 func Retirements(ctx context.Context, q Queryer, pool, state, after string, limit int64) ([]Retirement, error) {
 	query := `SELECT ` + retirementFields + ` FROM retirements
 WHERE ($1='' OR pool=$1) AND ($2='' OR ($2='pending' AND freed_at IS NULL) OR ($2='released' AND freed_at IS NOT NULL))

@@ -15,10 +15,18 @@ import (
 type Service struct {
 	Store *catalog.Store
 	Nodes *catalog.Nodes
+	Now   func() time.Time
 }
 
 func New(store *catalog.Store, nodes *catalog.Nodes) *Service {
-	return &Service{Store: store, Nodes: nodes}
+	return &Service{Store: store, Nodes: nodes, Now: time.Now}
+}
+
+func (s *Service) now() time.Time {
+	if s.Now != nil {
+		return s.Now().UTC()
+	}
+	return time.Now().UTC()
 }
 
 type StartRequest struct {
@@ -248,7 +256,7 @@ type Reclaimed struct {
 }
 
 func (s *Service) Sweep(ctx context.Context, limit int64) (Reclaimed, error) {
-	rows, err := catalog.PendingRetirements(ctx, s.Store.SQL(), limit)
+	rows, err := catalog.DueRetirements(ctx, s.Store.SQL(), s.now(), limit)
 	out := Reclaimed{Freed: []catalog.Retirement{}, Deferred: make(map[string]string)}
 	if err != nil {
 		return out, err
@@ -278,6 +286,19 @@ func (s *Service) Reclaim(ctx context.Context, token string) (catalog.Retirement
 			result = row
 			return nil
 		}
+		if row.RetainUntil != nil && row.RetainUntil.After(s.now()) {
+			// Still inside the retention window: keep the bytes readable and
+			// report the deferral instead of freeing the extent early.
+			return wire.Conflict("retirement is still within its retention window")
+		}
+		// Never free an extent that is still the published current generation.
+		published, err := catalog.GenerationPublished(ctx, s.Store.SQL(), token)
+		if err != nil {
+			return err
+		}
+		if published {
+			return wire.Conflict("token still belongs to the current generation")
+		}
 		client, err := s.Nodes.Get(ctx, row.Pool)
 		if err != nil {
 			return err
@@ -294,6 +315,9 @@ func (s *Service) Reclaim(ctx context.Context, token string) (catalog.Retirement
 		}
 		err = s.Store.Tx(ctx, func(tx *sql.Tx) error {
 			if err := catalog.Retired(ctx, tx, token, receipt.FreedAt, receipt.Blocks); err != nil {
+				return err
+			}
+			if err := catalog.MarkHistoryReclaimed(ctx, tx, token, receipt.FreedAt); err != nil {
 				return err
 			}
 			return catalog.EventAt(ctx, tx, "piece_released", row.Object, map[string]any{
